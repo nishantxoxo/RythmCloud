@@ -1,82 +1,114 @@
 # RythmCloud
 
-RythmCloud is an Android music streaming application backed by a Node.js API. It supports browsing songs, streaming audio, displaying artwork, and background playback with media notifications.
+RythmCloud is an Android music streaming app backed by a Node.js/Express API. It supports account registration and login, searchable song browsing, audio streaming, album artwork, and background playback.
 
-## Tech Stack
+## Features
 
-### Android app
+- Stream songs with ExoPlayer.
+- Continue playback in the background using a foreground service and MediaSession, with queue controls and media notifications.
+- Browse and search songs by title or subtitle.
+- Register, log in, refresh sessions, update a display name, and log out.
+- Store audio and artwork in Supabase Storage.
+- Store song and account metadata in PostgreSQL using Prisma.
 
-- Kotlin
-- Android SDK 24+
-- Android SDK 36
-- ExoPlayer
-- AndroidX MediaSession
-- Retrofit
-- Hilt
-- Kotlin Coroutines
-- Glide
-- Firebase Firestore and Storage
+## Tech stack
 
-### Server
+### Android
 
-- Node.js
-- Express 5
-- PostgreSQL
-- Prisma
-- Multer
-- CORS
-- dotenv
+- Kotlin, Jetpack Compose, Material 3
+- Android SDK 24+ (compile/target SDK 36)
+- ExoPlayer, AndroidX MediaSession and MediaBrowser
+- Retrofit, OkHttp, Coroutines, ViewModels
+- Hilt, Glide, AndroidX Security Crypto
 
+### Backend
+
+- Node.js, Express 5
+- PostgreSQL, Prisma 7
+- Supabase Storage
+- Multer, bcrypt, JWT, dotenv
 
 ## Requirements
 
-- Android Studio
-- JDK 17
+- Android Studio and JDK 17
 - Node.js and npm
-- PostgreSQL
-- An Android emulator or physical Android device
+- PostgreSQL database
+- Supabase project with a Storage bucket
+- Android emulator or physical Android device
 
+## Run the backend
 
-## API Endpoints
+1. In Supabase, create a bucket for media. The current upload API returns public URLs, so configure the bucket for public reads.
+2. Create `server/.env` with the following values:
+
+   ```dotenv
+   DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE?schema=public"
+   JWT_SECRET="replace-with-a-long-random-secret"
+   SUPABASE_URL="https://YOUR_PROJECT.supabase.co"
+   SUPABASE_SERVICE_ROLE_KEY="your-server-side-service-role-key"
+   SUPABASE_STORAGE_BUCKET="your-bucket-name"
+   ```
+
+   Keep the service-role key and JWT secret private. Do not commit `server/.env` or put the service-role key in the Android app.
+
+3. Install dependencies, apply database migrations, and start the API from the repository root:
+
+   ```powershell
+   cd server
+   npm install
+   npx prisma migrate deploy
+   node src/server.js
+   ```
+
+   The API listens on port `5000`. Prisma migrations are in `server/prisma/migrations`.
+
+## Run the Android app
+
+1. Open the repository in Android Studio and allow Gradle sync to finish.
+2. The app requires Firebase's `google-services.json` because the Google Services Gradle plugin is enabled. Use the configuration for your own Firebase project; do not share or commit private project credentials unintentionally.
+3. Set the API base URL in `RetrofitInstance.kt` to the machine running the backend:
+   - Android Studio emulator: use `http://10.0.2.2:5000/`.
+   - Physical device: use the computer's LAN IP and ensure both devices can reach each other.
+4. Run the `app` configuration on an emulator or device.
+
+The base URL is currently a source constant in `app/src/main/java/com/example/rythmcloud/data/remote/RetrofitInstance.kt`; update it when switching networks or deployment environments.
+
+## API endpoints
+
+The backend exposes 11 endpoints:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/songs` | Retrieve all songs |
+| `POST` | `/auth/register` | Register with email, password, and optional display name |
+| `POST` | `/auth/login` | Log in and receive access and refresh tokens |
+| `GET` | `/auth/me` | Get the authenticated user's profile |
+| `PATCH` | `/auth/me` | Update the authenticated user's display name |
+| `POST` | `/auth/refresh` | Rotate a refresh token and issue a new session |
+| `POST` | `/auth/logout` | Revoke the supplied refresh token |
+| `GET` | `/songs` | List songs; optional `query` searches title and subtitle |
 | `POST` | `/songs` | Create a song record |
 | `DELETE` | `/songs` | Delete all song records |
-| `POST` | `/upload/audio` | Upload an audio file using the `audio` field |
-| `POST` | `/upload/image` | Upload an image using the `image` field |
-| `GET` | `/uploads/audio/<filename>` | Access an uploaded audio file |
-| `GET` | `/uploads/images/<filename>` | Access an uploaded image |
+| `POST` | `/upload/audio` | Upload one audio file as multipart field `audio` |
+| `POST` | `/upload/image` | Upload one image as multipart field `image` |
 
+Protected profile requests use `Authorization: Bearer <access-token>`. Audio uploads are limited to 50 MB and image uploads to 10 MB. The song create/delete and upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
 
-## Database Model
+## Data model
 
-Songs contain:
+Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. User records contain an email, password hash, optional display name, and role. Refresh tokens are stored as hashes and associated with users.
 
-- `id`
-- `mediaId`
-- `title`
-- `subtitle`
-- `songUrl`
-- `imageUrl`
-- `createdAt`
-- `updatedAt`
+## Tests
 
-## Testing
+Run Android unit tests from the repository root:
 
-Run Android unit tests with:
-
-```bash
+```powershell
 .\gradlew.bat test
 ```
 
-Run instrumentation tests with:
+Run Android instrumentation tests on a connected device or emulator:
 
-```bash
+```powershell
 .\gradlew.bat connectedAndroidTest
 ```
 
-The server currently does not define automated tests.
-
-
+The server does not currently have an automated test suite configured.
