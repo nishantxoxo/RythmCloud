@@ -16,7 +16,7 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 ### Android
 
 - Kotlin, Jetpack Compose, Material 3
-- Android SDK 24+ (compile/target SDK 36)
+- Android SDK 24+ (compile/target SDK 36) 
 - ExoPlayer, AndroidX MediaSession and MediaBrowser
 - Retrofit, OkHttp, Coroutines, ViewModels
 - Hilt, Glide, AndroidX Security Crypto

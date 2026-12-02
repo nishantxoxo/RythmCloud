@@ -1,5 +1,6 @@
 package com.example.rythmcloud.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -24,8 +25,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.rythmcloud.R
 import com.example.rythmcloud.ui.RythmCloudTheme
 
 @Composable
@@ -48,6 +52,13 @@ fun RegisterScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Image(
+            painter = painterResource(R.drawable.app_logo),
+            contentDescription = "RythmCloud logo",
+            modifier = Modifier.height(80.dp),
+            contentScale = ContentScale.Fit
+        )
+        Spacer(Modifier.height(12.dp))
         Text("Create account", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight(500))
         Spacer(Modifier.height(24.dp))
 
