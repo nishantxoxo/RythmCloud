@@ -189,9 +189,12 @@ fun MusicNavHost(
                 SettingsScreen(
                     user = authenticatedState?.user ?: user,
                     isSaving = authenticatedState?.isUpdatingProfile == true,
+                    isUploadingAvatar = authenticatedState?.isUploadingAvatar == true,
                     errorMessage = authenticatedState?.profileError,
+                    avatarErrorMessage = authenticatedState?.avatarError,
                     onBack = { navController.popBackStack() },
                     onSaveDisplayName = onDisplayNameChanged,
+                    onSelectAvatar = authViewModel::uploadAvatar,
                     onLogout = onLogout
                 )
             }

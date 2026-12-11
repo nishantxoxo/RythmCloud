@@ -1,5 +1,6 @@
 package com.example.rythmcloud.ui.viewmodels
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.rythmcloud.data.auth.AuthRepository
@@ -43,7 +44,11 @@ class AuthViewModel @Inject constructor(
 
     fun updateDisplayName(displayName: String?) {
         val currentState = _state.value
-        if (currentState !is AuthState.Authenticated || currentState.isUpdatingProfile) {
+        if (
+            currentState !is AuthState.Authenticated ||
+            currentState.isUpdatingProfile ||
+            currentState.isUploadingAvatar
+        ) {
             return
         }
 
@@ -60,6 +65,33 @@ class AuthViewModel @Inject constructor(
                     _state.value = AuthState.Authenticated(
                         user = currentState.user,
                         profileError = error.message ?: "Failed to update profile"
+                    )
+                }
+        }
+    }
+
+    fun uploadAvatar(uri: Uri) {
+        val currentState = _state.value
+        if (
+            currentState !is AuthState.Authenticated ||
+            currentState.isUpdatingProfile ||
+            currentState.isUploadingAvatar
+        ) {
+            return
+        }
+
+        viewModelScope.launch {
+            _state.value = currentState.copy(
+                isUploadingAvatar = true,
+                avatarError = null
+            )
+            repository.uploadAvatar(uri)
+                .onSuccess { user ->
+                    _state.value = AuthState.Authenticated(user)
+                }
+                .onFailure { error ->
+                    _state.value = currentState.copy(
+                        avatarError = error.message ?: "Failed to update profile photo"
                     )
                 }
         }

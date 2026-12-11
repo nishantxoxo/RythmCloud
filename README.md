@@ -75,7 +75,7 @@ The base URL is currently a source constant in `app/src/main/java/com/example/ry
 
 ## API endpoints
 
-The backend exposes 11 endpoints:
+The backend exposes 12 endpoints:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -83,6 +83,7 @@ The backend exposes 11 endpoints:
 | `POST` | `/auth/login` | Log in and receive access and refresh tokens |
 | `GET` | `/auth/me` | Get the authenticated user's profile |
 | `PATCH` | `/auth/me` | Update the authenticated user's display name |
+| `POST` | `/auth/me/avatar` | Upload/update the authenticated user's profile picture (multipart field `image`) |
 | `POST` | `/auth/refresh` | Rotate a refresh token and issue a new session |
 | `POST` | `/auth/logout` | Revoke the supplied refresh token |
 | `GET` | `/songs` | List songs; optional `query` searches title and subtitle |
@@ -91,11 +92,11 @@ The backend exposes 11 endpoints:
 | `POST` | `/upload/audio` | Upload one audio file as multipart field `audio` |
 | `POST` | `/upload/image` | Upload one image as multipart field `image` |
 
-Protected profile requests use `Authorization: Bearer <access-token>`. Audio uploads are limited to 50 MB and image uploads to 10 MB. The song create/delete and upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
+Protected profile requests, including profile-picture uploads, use `Authorization: Bearer <access-token>`. Audio uploads are limited to 50 MB and image uploads to 10 MB. The general song create/delete and media upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
 
 ## Data model
 
-Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. User records contain an email, password hash, optional display name, and role. Refresh tokens are stored as hashes and associated with users.
+Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. User records contain an email, password hash, optional display name and avatar URL, and role. Refresh tokens are stored as hashes and associated with users.
 
 ## Tests
 

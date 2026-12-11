@@ -42,7 +42,27 @@ const uploadImage = multer({
     }
 });
 
+const profileImageUpload = uploadImage.single("image");
+const uploadProfileImage = (req, res, next) => {
+    profileImageUpload(req, res, (error) => {
+        if (!error) {
+            return next();
+        }
+
+        if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+            return res.status(413).json({
+                message: "Profile image must be 10 MB or smaller"
+            });
+        }
+
+        return res.status(400).json({
+            message: error.message || "Invalid profile image"
+        });
+    });
+};
+
 module.exports = {
     uploadAudio,
-    uploadImage
+    uploadImage,
+    uploadProfileImage
 };

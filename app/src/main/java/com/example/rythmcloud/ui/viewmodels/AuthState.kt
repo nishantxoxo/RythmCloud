@@ -8,7 +8,9 @@ sealed interface AuthState {
     data class Authenticated(
         val user: User,
         val isUpdatingProfile: Boolean = false,
-        val profileError: String? = null
+        val profileError: String? = null,
+        val isUploadingAvatar: Boolean = false,
+        val avatarError: String? = null
     ) : AuthState
     data class Error(val message: String) : AuthState
 }

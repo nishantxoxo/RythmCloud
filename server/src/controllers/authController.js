@@ -6,6 +6,11 @@ const {
     createRefreshToken,
     hashRefreshToken
 } = require("../services/authService");
+const {
+    isValidAvatar,
+    uploadAvatar,
+    deleteAvatar
+} = require("../services/avatarStorageService");
 
 const normalizeEmail = (email) => email.trim().toLowerCase();
 
@@ -147,6 +152,56 @@ const updateCurrentUser = async (req, res) => {
     }
 };
 
+const updateCurrentUserAvatar = async (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({
+            message: "No profile image uploaded"
+        });
+    }
+    if (!isValidAvatar(req.file)) {
+        return res.status(400).json({
+            message: "Profile image contents do not match a supported image format"
+        });
+    }
+
+    let uploadedAvatar;
+    try {
+        uploadedAvatar = await uploadAvatar(req.file, req.user.id);
+        const user = await prisma.user.update({
+            where: { id: req.user.id },
+            data: {
+                avatarUrl: uploadedAvatar.url,
+                avatarStoragePath: uploadedAvatar.storagePath
+            }
+        });
+
+        if (req.user.avatarStoragePath) {
+            try {
+                await deleteAvatar(req.user.avatarStoragePath);
+            } catch (error) {
+                console.error("Previous profile image cleanup failed:", error);
+            }
+        }
+
+        return res.json({
+            user: toPublicUser(user)
+        });
+    } catch (error) {
+        if (uploadedAvatar) {
+            try {
+                await deleteAvatar(uploadedAvatar.storagePath);
+            } catch (cleanupError) {
+                console.error("New profile image cleanup failed:", cleanupError);
+            }
+        }
+
+        console.error("Profile image update failed:", error);
+        return res.status(500).json({
+            message: "Failed to update profile image"
+        });
+    }
+};
+
 const refresh = async (req, res) => {
     const { refreshToken } = req.body;
 
@@ -215,6 +270,7 @@ module.exports = {
     login,
     getCurrentUser,
     updateCurrentUser,
+    updateCurrentUserAvatar,
     refresh,
     logout
 };

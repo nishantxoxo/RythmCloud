@@ -4,6 +4,9 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import okhttp3.MultipartBody
+import retrofit2.http.Multipart
+import retrofit2.http.Part
 
 interface AuthApi {
     @POST("auth/register")
@@ -18,6 +21,12 @@ interface AuthApi {
     @PATCH("auth/me")
     suspend fun updateCurrentUser(
         @Body request: UpdateProfileRequest
+    ): CurrentUserResponse
+
+    @Multipart
+    @POST("auth/me/avatar")
+    suspend fun uploadAvatar(
+        @Part image: MultipartBody.Part
     ): CurrentUserResponse
 
     @POST("auth/refresh")

@@ -28,7 +28,10 @@ object AppModule {
 
     @Singleton
     @Provides
-    fun provideAuthRepository(tokenStore: TokenStore) = AuthRepository(tokenStore)
+    fun provideAuthRepository(
+        tokenStore: TokenStore,
+        @ApplicationContext context: Context
+    ) = AuthRepository(tokenStore, context)
 
     @Singleton
     @Provides
