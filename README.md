@@ -11,6 +11,27 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 - Store audio and artwork in Supabase Storage.
 - Store song and account metadata in PostgreSQL using Prisma.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td><img src="https://github.com/user-attachments/assets/4534687e-30ba-4570-a558-881075169a07" width="300" /></td>
+    <td><img src="https://github.com/user-attachments/assets/07568f36-0fc2-44a0-9d10-a9a9d5a93b05" width="300" /></td>
+  </tr>
+  <tr>
+    <td><img src="https://github.com/user-attachments/assets/a9cec59b-2ecf-4ce8-b2ff-72a6b4c92095" width="300" /></td>
+    <td><img src="https://github.com/user-attachments/assets/9c6e5ba0-9794-4d86-9f21-0388c4efba98" width="300" /></td>
+  </tr>
+</table>
+<img width="300"  alt="WhatsApp Image 2026-12-02 at 9 12 44 PM" src="https://github.com/user-attachments/assets/c0fa123b-68a5-4dc1-bb27-307ed578fd4e" />
+
+
+
+
+
+
+
+
 ## Tech stack
 
 ### Android
