@@ -93,6 +93,12 @@ object RetrofitInstance {
     val api: SongApi
         get() = retrofit.create(SongApi::class.java)
 
+    val playlistsApi: PlaylistApi
+        get() = retrofit.create(PlaylistApi::class.java)
+
+    val playbackHistoryApi: PlaybackHistoryApi
+        get() = retrofit.create(PlaybackHistoryApi::class.java)
+
     val authApi: AuthApi
         get() = retrofit.create(AuthApi::class.java)
 

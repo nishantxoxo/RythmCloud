@@ -7,6 +7,9 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 - Stream songs with ExoPlayer.
 - Continue playback in the background using a foreground service and MediaSession, with queue controls and media notifications.
 - Browse and search songs by title or subtitle.
+- Like songs and browse a personal favorites list.
+- Create and manage personal playlists, including song ordering.
+- View recently played songs and resume playback from saved positions.
 - Register, log in, refresh sessions, update a display name, and log out.
 - Store audio and artwork in Supabase Storage.
 - Store song and account metadata in PostgreSQL using Prisma.
@@ -96,7 +99,7 @@ The base URL is currently a source constant in `app/src/main/java/com/example/ry
 
 ## API endpoints
 
-The backend exposes 12 endpoints:
+The backend exposes 25 endpoints:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -110,14 +113,27 @@ The backend exposes 12 endpoints:
 | `GET` | `/songs` | List songs; optional `query` searches title and subtitle |
 | `POST` | `/songs` | Create a song record |
 | `DELETE` | `/songs` | Delete all song records |
+| `GET` | `/favorites` | List the authenticated user's favorite songs |
+| `POST` | `/favorites` | Add a song to favorites using `{ "mediaId": "..." }` |
+| `DELETE` | `/favorites` | Remove a song from favorites using `{ "mediaId": "..." }` |
+| `GET` | `/playlists` | List the authenticated user's playlists |
+| `POST` | `/playlists` | Create a playlist using `{ "name": "..." }` |
+| `GET` | `/playlists/:playlistId` | Get a playlist and its ordered songs |
+| `PATCH` | `/playlists/:playlistId` | Rename a playlist |
+| `DELETE` | `/playlists/:playlistId` | Delete a playlist |
+| `POST` | `/playlists/:playlistId/songs` | Add a song using `{ "mediaId": "..." }` |
+| `DELETE` | `/playlists/:playlistId/songs` | Remove a song using `{ "mediaId": "..." }` |
+| `PATCH` | `/playlists/:playlistId/songs/reorder` | Reorder songs using `{ "mediaIds": ["..."] }` |
+| `GET` | `/history` | List the authenticated user's recently played songs and saved positions |
+| `PUT` | `/history` | Save playback progress using `{ "mediaId": "...", "positionMs": 12345, "markPlayed": false }` |
 | `POST` | `/upload/audio` | Upload one audio file as multipart field `audio` |
 | `POST` | `/upload/image` | Upload one image as multipart field `image` |
 
-Protected profile requests, including profile-picture uploads, use `Authorization: Bearer <access-token>`. Audio uploads are limited to 50 MB and image uploads to 10 MB. The general song create/delete and media upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
+Protected profile requests, profile-picture uploads, favorites, playlists, and playback-history endpoints use `Authorization: Bearer <access-token>`. Playlist operations enforce ownership and song ordering is stored per playlist. Playback history is private to each user and stores the last playback position for each song. Audio uploads are limited to 50 MB and image uploads to 10 MB. The general song create/delete and media upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
 
 ## Data model
 
-Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. User records contain an email, password hash, optional display name and avatar URL, and role. Refresh tokens are stored as hashes and associated with users.
+Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. Users have a many-to-many relationship with songs through the `Favorite` table; the user/song pair is unique, and favorites are deleted when their user or song is deleted. Users own playlists, and playlist songs store a position for ordering. `PlaybackHistory` stores one user's last position and last-played time per song. User records contain an email, password hash, optional display name and avatar URL, and role. Refresh tokens are stored as hashes and associated with users.
 
 ## Tests
 

@@ -12,6 +12,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.livedata.observeAsState
@@ -27,13 +28,16 @@ import com.example.rythmcloud.player.isPlaying
 import com.example.rythmcloud.player.toSong
 import com.example.rythmcloud.ui.components.BottomPlayerBar
 import com.example.rythmcloud.ui.screens.HomeScreen
+import com.example.rythmcloud.ui.screens.HistoryScreen
 import com.example.rythmcloud.ui.screens.LoginScreen
+import com.example.rythmcloud.ui.screens.PlaylistsScreen
 import com.example.rythmcloud.ui.screens.RegisterScreen
 import com.example.rythmcloud.ui.screens.SettingsScreen
 import com.example.rythmcloud.ui.screens.SongScreen
 import com.example.rythmcloud.ui.viewmodels.AuthState
 import com.example.rythmcloud.ui.viewmodels.AuthViewModel
 import com.example.rythmcloud.ui.viewmodels.MainViewModel
+import com.example.rythmcloud.ui.viewmodels.PlaylistViewModel
 import com.example.rythmcloud.ui.viewmodels.SongViewModel
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -133,6 +137,13 @@ fun MusicNavHost(
     onLogout: () -> Unit,
     onDisplayNameChanged: (String?) -> Unit,
 ) {
+    val playlistViewModel: PlaylistViewModel = hiltViewModel()
+    DisposableEffect(user.id) {
+        mainViewModel.startPlaybackHistoryTracking(user.id)
+        onDispose {
+            mainViewModel.stopPlaybackHistoryTracking(user.id)
+        }
+    }
     val currentSong by mainViewModel.curPlayingSong.observeAsState()
     val playbackState by mainViewModel.playbackState.observeAsState()
     val currentSongModel = currentSong?.toSong()
@@ -171,7 +182,31 @@ fun MusicNavHost(
                         mainViewModel.playOrToggleSong(song)
                         navController.navigate("song")
                     },
-                    onSettingsClick = { navController.navigate("settings") }
+                    onSettingsClick = { navController.navigate("settings") },
+                    onPlaylistsClick = { navController.navigate("playlists") },
+                    onHistoryClick = { navController.navigate("history") }
+                )
+            }
+
+            composable("history") {
+                HistoryScreen(
+                    mainViewModel = mainViewModel,
+                    onBack = { navController.popBackStack() },
+                    onResumeSong = { recentPlay ->
+                        mainViewModel.resumeSong(recentPlay.song, recentPlay.positionMs)
+                        navController.navigate("song")
+                    }
+                )
+            }
+
+            composable("playlists") {
+                PlaylistsScreen(
+                    viewModel = playlistViewModel,
+                    onBack = { navController.popBackStack() },
+                    onSongClick = { song ->
+                        mainViewModel.playOrToggleSong(song)
+                        navController.navigate("song")
+                    }
                 )
             }
 

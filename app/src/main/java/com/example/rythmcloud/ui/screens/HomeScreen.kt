@@ -16,17 +16,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,22 +63,44 @@ fun HomeScreen(
     mainViewModel: MainViewModel,
     onSongClick: (Song) -> Unit,
     onSettingsClick: () -> Unit,
+    onPlaylistsClick: () -> Unit,
+    onHistoryClick: () -> Unit,
 ) {
     val songsResource by mainViewModel.mediaItems.observeAsState(initial = null)
     val searchResource by mainViewModel.searchResults.observeAsState(initial = null)
+    val favoritesResource by mainViewModel.favoriteSongs.observeAsState(initial = null)
+    val favoriteMediaIds by mainViewModel.favoriteMediaIds.observeAsState(initial = emptySet())
+    val pendingFavoriteIds by mainViewModel.pendingFavoriteIds.observeAsState(initial = emptySet())
+    val favoriteActionError by mainViewModel.favoriteActionError.observeAsState(initial = null)
     var query by remember { mutableStateOf("") }
+    var showFavorites by remember { mutableStateOf(false) }
     val isSearching = query.isNotBlank()
-    val songs = if (isSearching) {
+    val searchedSongs = if (isSearching) {
         searchResource?.data.orEmpty()
     } else {
         songsResource?.data.orEmpty()
     }
-    val isLoading = songsResource == null || songsResource?.status == Status.LOADING
+    val songs = if (showFavorites) {
+        if (isSearching) searchedSongs.filter { it.mediaId in favoriteMediaIds }
+        else favoritesResource?.data.orEmpty()
+    } else {
+        searchedSongs
+    }
+    val isLoading = if (showFavorites && !isSearching) {
+        favoritesResource == null || favoritesResource?.status == Status.LOADING
+    } else {
+        songsResource == null || songsResource?.status == Status.LOADING
+    }
     val isSearchLoading = isSearching && searchResource?.status == Status.LOADING
     val searchError = isSearching && searchResource?.status == Status.ERROR
+    val favoritesError = showFavorites &&
+        !isSearching &&
+        favoritesResource?.status == Status.ERROR
+    val canChangeFavorites = favoritesResource?.status == Status.SUCCESS
 
     @OptIn(FlowPreview::class)
     LaunchedEffect(Unit) {
+        mainViewModel.loadFavorites()
         snapshotFlow { query }
             .debounce(350)
             .distinctUntilChanged()
@@ -93,8 +122,16 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text("RythmCloud", style = MaterialTheme.typography.headlineSmall)
-            IconButton(onClick = onSettingsClick) {
-                Icon(Icons.Filled.AccountCircle, contentDescription = "Settings")
+            Row {
+                IconButton(onClick = onHistoryClick) {
+                    Icon(Icons.Filled.History, contentDescription = "Recently played")
+                }
+                IconButton(onClick = onPlaylistsClick) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = "Playlists")
+                }
+                IconButton(onClick = onSettingsClick) {
+                    Icon(Icons.Filled.AccountCircle, contentDescription = "Settings")
+                }
             }
         }
 
@@ -119,6 +156,47 @@ fun HomeScreen(
             placeholder = { Text("Search songs or artists") }
         )
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !showFavorites,
+                onClick = { showFavorites = false },
+                label = { Text("All songs") }
+            )
+            FilterChip(
+                selected = showFavorites,
+                onClick = {
+                    showFavorites = true
+                    if (favoritesResource?.status == Status.ERROR) {
+                        mainViewModel.loadFavorites()
+                    }
+                },
+                label = { Text("Favorites") }
+            )
+        }
+
+        favoriteActionError?.let { message ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = mainViewModel::clearFavoriteActionError) {
+                    Text("Dismiss")
+                }
+            }
+        }
+
         when {
             isLoading || isSearchLoading -> {
                 Box(
@@ -137,11 +215,24 @@ fun HomeScreen(
                 )
             }
 
+            favoritesError -> {
+                SearchMessage(
+                    message = favoritesResource?.message ?: "Failed to load favorites",
+                    actionLabel = "Retry",
+                    onAction = mainViewModel::loadFavorites
+                )
+            }
+
             songs.isEmpty() -> {
                 SearchMessage(
-                    message = if (isSearching) "No matching songs" else "No songs available",
-                    actionLabel = if (isSearching) null else "Retry",
-                    onAction = if (isSearching) null else {
+                    message = when {
+                        isSearching && showFavorites -> "No matching favorite songs"
+                        isSearching -> "No matching songs"
+                        showFavorites -> "No favorite songs yet"
+                        else -> "No songs available"
+                    },
+                    actionLabel = if (isSearching || showFavorites) null else "Retry",
+                    onAction = if (isSearching || showFavorites) null else {
                         { mainViewModel.clearSearch() }
                     }
                 )
@@ -155,7 +246,14 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(songs) { song ->
-                        SongListItem(song = song, onClick = { onSongClick(song) })
+                        SongListItem(
+                            song = song,
+                            isFavorite = song.mediaId in favoriteMediaIds,
+                            favoriteEnabled = canChangeFavorites &&
+                                song.mediaId !in pendingFavoriteIds,
+                            onClick = { onSongClick(song) },
+                            onFavoriteClick = { mainViewModel.toggleFavorite(song) }
+                        )
                     }
                 }
             }
@@ -191,7 +289,10 @@ private fun SearchMessage(
 @Composable
 fun SongListItem(
     song: Song,
+    isFavorite: Boolean,
+    favoriteEnabled: Boolean,
     onClick: () -> Unit,
+    onFavoriteClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -202,12 +303,30 @@ fun SongListItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column {
-            Text(song.title, style = MaterialTheme.typography.titleMedium)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                song.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 song.subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = onFavoriteClick,
+            enabled = favoriteEnabled
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                tint = if (isFavorite) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Box(
