@@ -7,6 +7,7 @@ import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
+import android.widget.Toast
 import androidx.media.MediaBrowserServiceCompat
 import com.example.rythmcloud.other.Constants.MEDIA_ROOT_ID
 import com.example.rythmcloud.other.Constants.NETWORK_ERROR
@@ -24,6 +25,7 @@ import com.example.rythmcloud.player.callbacks.MusicPlaybackPreparer
 import com.example.rythmcloud.player.callbacks.MusicPlayerEventListener
 import com.example.rythmcloud.player.callbacks.MusicPlayerNotificationListener
 import com.google.android.exoplayer2.ExoPlayer
+import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
 import com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector
 import com.google.android.exoplayer2.ext.mediasession.TimelineQueueNavigator
@@ -35,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import timber.log.Timber
 
 
 private const val SERVICE_TAG = "MusicService"
@@ -50,6 +53,9 @@ class MusicService : MediaBrowserServiceCompat() {
 
     @Inject
     lateinit var backendMusicSource: BackendMusicSource
+
+    @Inject
+    lateinit var networkAvailability: NetworkAvailability
 
 
     private lateinit var   musicNotificationManager: MusicNotificationManager
@@ -113,8 +119,6 @@ class MusicService : MediaBrowserServiceCompat() {
                         song.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) == requestedMediaId
                     }
                 ) activeQueue else backendMusicSource.songs
-                activeQueue = playerQueue
-                curPlayingSong = it
                 preparePlayer(
                     playerQueue,
                     it,
@@ -150,32 +154,120 @@ class MusicService : MediaBrowserServiceCompat() {
         }
     }
 
-    private fun preparePlayer(
+    private suspend fun preparePlayer(
         songs: List<MediaMetadataCompat>,
         itemToPlay: MediaMetadataCompat?,
         playNow: Boolean,
         positionMs: Long = 0L
-    ) {
+    ): Boolean {
         if (songs.isEmpty()) {
+            activeQueue = emptyList()
             curPlayingSong = null
             exoPlayer.clearMediaItems()
-            return
+            return true
         }
         val requestedIndex = songs.indexOf(itemToPlay)
         val curSongIndex = if (requestedIndex >= 0) requestedIndex else 0
+        val selectedSong = songs[curSongIndex]
+        val selectedMediaId = selectedSong.getString(
+            MediaMetadataCompat.METADATA_KEY_MEDIA_ID
+        ).orEmpty()
+        val resolvedQueue = backendMusicSource.asMediaSource(dataSourceFactory, songs)
+        if (
+            playNow &&
+            selectedMediaId !in resolvedQueue.localMediaIds &&
+            !networkAvailability.hasValidatedInternet()
+        ) {
+            exoPlayer.pause()
+            showConnectionRequired()
+            return false
+        }
+
+        activeQueue = songs
         curPlayingSong = songs[curSongIndex]
-        exoPlayer.setMediaSource(
-            backendMusicSource.asMediaSource(dataSourceFactory, songs)
-        )
+        exoPlayer.setMediaSource(resolvedQueue.mediaSource)
         exoPlayer.prepare()
         exoPlayer.seekTo(curSongIndex, positionMs.coerceAtLeast(0L))
         exoPlayer.playWhenReady = playNow
+        return true
+    }
+
+    fun onPlaybackError(error: PlaybackException) {
+        val mediaItem = exoPlayer.currentMediaItem
+        val mediaId = mediaItem?.mediaId
+            ?.takeIf { it.isNotBlank() }
+            ?: curPlayingSong?.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID)
+        val failedLocalSource =
+            mediaItem?.localConfiguration?.uri?.scheme == "file"
+
+        if (failedLocalSource && mediaId != null) {
+            servicescope.launch {
+                backendMusicSource.invalidateDownloadedTrack(mediaId)
+                if (!networkAvailability.hasValidatedInternet()) {
+                    Toast.makeText(
+                        this@MusicService,
+                        "This offline copy cannot be played. Connect to the internet to stream it again.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+
+                val queue = activeQueue.ifEmpty { backendMusicSource.songs }
+                val selectedSong = queue.firstOrNull {
+                    it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) == mediaId
+                }
+                if (selectedSong == null) {
+                    Timber.e(error, "Unable to find failed track $mediaId in playback queue")
+                    Toast.makeText(
+                        this@MusicService,
+                        "Unable to play this song.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                preparePlayer(
+                    queue,
+                    selectedSong,
+                    exoPlayer.playWhenReady,
+                    exoPlayer.currentPosition.coerceAtLeast(0L)
+                )
+            }
+            return
+        }
+
+        if (!networkAvailability.hasValidatedInternet()) {
+            showConnectionRequired()
+        } else {
+            Timber.e(error, "ExoPlayer failed to play the current track")
+            Toast.makeText(this, "Unable to play this song.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showConnectionRequired() {
+        Toast.makeText(
+            this,
+            "Connect to the internet to stream this song.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     fun updateCurrentSongFromPlayer() {
         val currentIndex = exoPlayer.currentMediaItemIndex
         curPlayingSong = activeQueue.getOrNull(currentIndex)
             ?: backendMusicSource.songs.getOrNull(currentIndex)
+        ensureCurrentTrackCanStream()
+    }
+
+    fun ensureCurrentTrackCanStream() {
+        val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri ?: return
+        if (
+            exoPlayer.playWhenReady &&
+            currentUri?.scheme != "file" &&
+            !networkAvailability.hasValidatedInternet()
+        ) {
+            exoPlayer.pause()
+            showConnectionRequired()
+        }
     }
 
     override fun onCustomAction(
@@ -227,8 +319,23 @@ class MusicService : MediaBrowserServiceCompat() {
                                 playbackMediaId
                         } ?: queue.firstOrNull()
 
-                        activeQueue = queue
-                        preparePlayer(queue, selectedSong, isPlaying, positionMs)
+                        val queueLoaded = preparePlayer(
+                            queue,
+                            selectedSong,
+                            isPlaying,
+                            positionMs
+                        )
+                        if (!queueLoaded) {
+                            result.sendResult(
+                                Bundle().apply {
+                                    putString(
+                                        EXTRA_QUEUE_ERROR,
+                                        "Connect to the internet to stream this song."
+                                    )
+                                }
+                            )
+                            return@launch
+                        }
                         isPlayerInitialized = true
                         result.sendResult(Bundle())
                     }
@@ -297,12 +404,12 @@ class MusicService : MediaBrowserServiceCompat() {
                         )
                         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val wasPlaying = exoPlayer.playWhenReady
-                        activeQueue = backendMusicSource.songs
-                        val selectedSong = activeQueue.firstOrNull {
+                        val catalogQueue = backendMusicSource.songs
+                        val selectedSong = catalogQueue.firstOrNull {
                             it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) ==
                                 previousMediaId
-                        } ?: activeQueue.firstOrNull()
-                        preparePlayer(activeQueue, selectedSong, wasPlaying, position)
+                        } ?: catalogQueue.firstOrNull()
+                        preparePlayer(catalogQueue, selectedSong, wasPlaying, position)
                         result.sendResult(Bundle())
                     }
                 }
@@ -358,9 +465,11 @@ class MusicService : MediaBrowserServiceCompat() {
                         if(isIni){
                             result.sendResult(backendMusicSource.asMediaItems())
                             if(!isPlayerInitialized && backendMusicSource.songs.isNotEmpty()){
-                                activeQueue = backendMusicSource.songs
-                                preparePlayer(activeQueue, activeQueue[0], false)
-                                isPlayerInitialized = true
+                                isPlayerInitialized = preparePlayer(
+                                    backendMusicSource.songs,
+                                    backendMusicSource.songs[0],
+                                    false
+                                )
                             }
                         }
 

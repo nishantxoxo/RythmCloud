@@ -4,10 +4,13 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class TokenStore(context: Context) {
+class TokenStore(
+    context: Context,
+    preferencesName: String = "auth_session"
+) {
     private val preferences = EncryptedSharedPreferences.create(
         context,
-        "auth_session",
+        preferencesName,
         MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build(),
@@ -24,7 +27,37 @@ class TokenStore(context: Context) {
     val userId: String?
         get() = preferences.getString(KEY_USER_ID, null)
 
+    @Synchronized
     fun saveSession(response: AuthResponse) {
+        persistSession(response)
+    }
+
+    @Synchronized
+    fun saveSessionIfCurrentSession(
+        expectedUserId: String,
+        expectedRefreshToken: String,
+        response: AuthResponse
+    ): Boolean {
+        if (
+            userId != expectedUserId ||
+            refreshToken != expectedRefreshToken ||
+            response.user.id != expectedUserId
+        ) return false
+        persistSession(response)
+        return true
+    }
+
+    @Synchronized
+    fun clearIfCurrentSession(
+        expectedUserId: String,
+        expectedRefreshToken: String
+    ): Boolean {
+        if (userId != expectedUserId || refreshToken != expectedRefreshToken) return false
+        clear()
+        return true
+    }
+
+    private fun persistSession(response: AuthResponse) {
         preferences.edit()
             .putString(KEY_ACCESS_TOKEN, response.accessToken)
             .putString(KEY_REFRESH_TOKEN, response.refreshToken)
@@ -34,6 +67,7 @@ class TokenStore(context: Context) {
             .apply()
     }
 
+    @Synchronized
     fun clear() {
         preferences.edit().clear().apply()
     }

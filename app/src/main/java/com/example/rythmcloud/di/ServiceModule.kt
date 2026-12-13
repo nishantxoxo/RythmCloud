@@ -1,6 +1,7 @@
 package com.example.rythmcloud.di
 
 import android.content.Context
+import com.example.rythmcloud.data.local.OfflineLibraryRepository
 import com.example.rythmcloud.data.remote.MusicDatabase
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.SimpleExoPlayer
@@ -21,7 +22,9 @@ object ServiceModule {
 
     @ServiceScoped
     @Provides
-    fun provideMusicDatabase() = MusicDatabase()
+    fun provideMusicDatabase(
+        offlineLibraryRepository: OfflineLibraryRepository
+    ) = MusicDatabase(offlineLibraryRepository)
 
     @ServiceScoped
     @Provides

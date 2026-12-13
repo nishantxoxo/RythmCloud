@@ -14,9 +14,10 @@ import retrofit2.converter.gson.GsonConverterFactory
 
 object RetrofitInstance {
 
-    private const val BASE_URL = "http://10.126.31.113:5000/"
+    private const val BASE_URL = "http://10.126.36.231:5000/"
     private lateinit var tokenStore: TokenStore
     private lateinit var retrofit: Retrofit
+    private lateinit var offlineSyncRetrofit: Retrofit
     private lateinit var refreshApi: AuthApi
 
     fun initialize(context: Context) {
@@ -32,39 +33,50 @@ object RetrofitInstance {
         }
 
         val authenticator = Authenticator { _, response ->
-            if (responseCount(response) >= 2) {
-                tokenStore.clear()
-                return@Authenticator null
-            }
-
             val currentToken = tokenStore.accessToken
             val refreshToken = tokenStore.refreshToken
-            if (currentToken == null || refreshToken == null) {
-                tokenStore.clear()
-                return@Authenticator null
-            }
+            val currentUserId = tokenStore.userId
+            if (
+                currentToken.isNullOrBlank() ||
+                refreshToken.isNullOrBlank() ||
+                currentUserId.isNullOrBlank() ||
+                response.request.header("Authorization") != "Bearer $currentToken"
+            ) return@Authenticator null
 
             synchronized(tokenStore) {
-                if (tokenStore.accessToken != currentToken) {
-                    return@synchronized tokenStore.accessToken?.let {
-                        response.request.newBuilder()
-                            .header("Authorization", "Bearer $it")
-                            .build()
-                    }
-                }
+                if (
+                    tokenStore.userId != currentUserId ||
+                    tokenStore.accessToken != currentToken ||
+                    tokenStore.refreshToken != refreshToken
+                ) return@synchronized null
 
-                val refreshed = runCatching {
-                    runBlocking {
-                        refreshApi.refresh(RefreshRequest(refreshToken))
-                    }
-                }.getOrNull()
-
-                if (refreshed == null) {
-                    tokenStore.clear()
+                if (responseCount(response) >= 2) {
+                    tokenStore.clearIfCurrentSession(currentUserId, refreshToken)
                     return@synchronized null
                 }
 
-                tokenStore.saveSession(refreshed)
+                val refreshResult = runCatching {
+                    runBlocking {
+                        refreshApi.refresh(RefreshRequest(refreshToken))
+                    }
+                }
+                val refreshed = refreshResult.getOrNull()
+
+                if (refreshed == null) {
+                    if ((refreshResult.exceptionOrNull() as? retrofit2.HttpException)?.code() == 401) {
+                        tokenStore.clearIfCurrentSession(currentUserId, refreshToken)
+                    }
+                    return@synchronized null
+                }
+
+                if (
+                    refreshed.user.id != currentUserId ||
+                    !tokenStore.saveSessionIfCurrentSession(
+                        currentUserId,
+                        refreshToken,
+                        refreshed
+                    )
+                ) return@synchronized null
                 response.request.newBuilder()
                     .header("Authorization", "Bearer ${refreshed.accessToken}")
                     .build()
@@ -88,6 +100,12 @@ object RetrofitInstance {
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(AuthApi::class.java)
+
+        offlineSyncRetrofit = Retrofit.Builder()
+            .baseUrl(BASE_URL)
+            .client(OkHttpClient.Builder().build())
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
     }
 
     val api: SongApi
@@ -99,8 +117,14 @@ object RetrofitInstance {
     val playbackHistoryApi: PlaybackHistoryApi
         get() = retrofit.create(PlaybackHistoryApi::class.java)
 
+    val offlineSyncApi: OfflineSyncApi
+        get() = offlineSyncRetrofit.create(OfflineSyncApi::class.java)
+
     val authApi: AuthApi
         get() = retrofit.create(AuthApi::class.java)
+
+    suspend fun refreshSession(refreshToken: String) =
+        refreshApi.refresh(RefreshRequest(refreshToken))
 
     fun createTokenStore(context: Context): TokenStore {
         return TokenStore(context.applicationContext)

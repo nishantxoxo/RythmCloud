@@ -12,7 +12,7 @@ const getPlaybackHistory = async (req, res) => {
 };
 
 const savePlaybackProgress = async (req, res) => {
-    const { mediaId, positionMs, markPlayed = false } = req.body;
+    const { mediaId, positionMs, markPlayed = false, lastPlayedAt } = req.body;
     if (typeof mediaId !== "string" || !mediaId.trim()) {
         return res.status(400).json({ message: "Song mediaId is required" });
     }
@@ -28,13 +28,23 @@ const savePlaybackProgress = async (req, res) => {
     if (typeof markPlayed !== "boolean") {
         return res.status(400).json({ message: "markPlayed must be a boolean" });
     }
+    if (
+        lastPlayedAt !== undefined &&
+        (typeof lastPlayedAt !== "string" ||
+            Number.isNaN(Date.parse(lastPlayedAt)))
+    ) {
+        return res.status(400).json({
+            message: "lastPlayedAt must be a valid date string"
+        });
+    }
 
     try {
         const record = await playbackHistoryService.savePlaybackProgress(
             req.user.id,
             mediaId.trim(),
             positionMs,
-            markPlayed
+            markPlayed,
+            lastPlayedAt
         );
         if (!record) {
             return res.status(404).json({ message: "Song not found" });

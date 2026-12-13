@@ -29,6 +29,7 @@ import com.example.rythmcloud.player.isPlaying
 import com.example.rythmcloud.player.toSong
 import com.example.rythmcloud.ui.components.BottomPlayerBar
 import com.example.rythmcloud.ui.screens.HomeScreen
+import com.example.rythmcloud.ui.screens.DownloadsScreen
 import com.example.rythmcloud.ui.screens.HistoryScreen
 import com.example.rythmcloud.ui.screens.LoginScreen
 import com.example.rythmcloud.ui.screens.PlaylistsScreen
@@ -219,6 +220,7 @@ fun MusicNavHost(
             composable("home") {
                 HomeScreen(
                     mainViewModel = mainViewModel,
+                    userId = user.id,
                     onSongClick = { song ->
                         mainViewModel.playOrToggleSong(song)
                         navController.navigate("song")
@@ -226,7 +228,20 @@ fun MusicNavHost(
                     onSettingsClick = { navController.navigate("settings") },
                     onPlaylistsClick = { navController.navigate("playlists") },
                     onHistoryClick = { navController.navigate("history") },
-                    onRoomsClick = { navController.navigate("rooms") }
+                    onRoomsClick = { navController.navigate("rooms") },
+                    onDownloadsClick = { navController.navigate("downloads") }
+                )
+            }
+
+            composable("downloads") {
+                DownloadsScreen(
+                    mainViewModel = mainViewModel,
+                    userId = user.id,
+                    onBack = { navController.popBackStack() },
+                    onSongClick = { track ->
+                        mainViewModel.playOrToggleSong(track.song)
+                        navController.navigate("song")
+                    }
                 )
             }
 
@@ -241,6 +256,7 @@ fun MusicNavHost(
             composable("history") {
                 HistoryScreen(
                     mainViewModel = mainViewModel,
+                    userId = user.id,
                     onBack = { navController.popBackStack() },
                     onResumeSong = { recentPlay ->
                         mainViewModel.resumeSong(recentPlay.song, recentPlay.positionMs)

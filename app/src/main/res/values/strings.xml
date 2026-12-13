@@ -2,5 +2,7 @@
     <string name="app_name">RythmCloud</string>
     <string name="notification_channel_name">Music Channel</string>
     <string name="notification_channel_description">Shows the currently playing music</string>
+    <string name="download_notification_channel">Offline downloads</string>
+    <string name="downloading_track">Downloading track</string>
 
 </resources>

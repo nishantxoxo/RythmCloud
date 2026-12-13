@@ -15,7 +15,13 @@ const getPlaybackHistory = async (userId) => {
     }));
 };
 
-const savePlaybackProgress = async (userId, mediaId, positionMs, markPlayed) => {
+const savePlaybackProgress = async (
+    userId,
+    mediaId,
+    positionMs,
+    markPlayed,
+    lastPlayedAt
+) => {
     const song = await prisma.song.findUnique({
         where: { mediaId },
         select: { id: true }
@@ -24,7 +30,7 @@ const savePlaybackProgress = async (userId, mediaId, positionMs, markPlayed) => 
         return null;
     }
 
-    const now = new Date();
+    const playedAt = lastPlayedAt ? new Date(lastPlayedAt) : new Date();
     const record = await prisma.playbackHistory.upsert({
         where: {
             userId_songId: { userId, songId: song.id }
@@ -33,11 +39,11 @@ const savePlaybackProgress = async (userId, mediaId, positionMs, markPlayed) => 
             userId,
             songId: song.id,
             positionMs: BigInt(positionMs),
-            lastPlayedAt: now
+            lastPlayedAt: playedAt
         },
         update: {
             positionMs: BigInt(positionMs),
-            ...(markPlayed ? { lastPlayedAt: now } : {})
+            ...(markPlayed ? { lastPlayedAt: playedAt } : {})
         }
     });
 

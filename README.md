@@ -1,19 +1,23 @@
 # RythmCloud
 
-RythmCloud is an Android music streaming app backed by a Node.js/Express API. It supports account registration and login, searchable song browsing, audio streaming, album artwork, and background playback.
+RythmCloud is an Android music streaming app built with Kotlin and Jetpack Compose, backed by a Node.js/Express API. It combines foreground-service playback, collaborative listening rooms, playlists, and offline-first downloads and library sync.
 
 ## Features
 
-- Stream songs with ExoPlayer.
-- Continue playback in the background using a foreground service and MediaSession, with queue controls and media notifications.
-- Browse and search songs by title or subtitle.
-- Like songs and browse a personal favorites list.
-- Create and manage personal playlists, including song ordering.
-- View recently played songs and resume playback from saved positions.
-- Create or join authenticated listening rooms and see room members.
-- Register, log in, refresh sessions, update a display name, and log out.
-- Store audio and artwork in Supabase Storage.
-- Store song and account metadata in PostgreSQL using Prisma.
+- **Music playback:** Stream tracks with ExoPlayer and continue playback in the background through a foreground service and MediaSession. The player provides queue navigation, play/pause, seek, next/previous, and media notifications.
+- **Catalog and navigation:** Browse songs and search by title or artist/subtitle with 350 ms debouncing. The home screen includes a navigation drawer for Downloads, History, and Playlists, with quick access to listening Rooms and Profile.
+- **Personal library:** Add or remove favorites, create and reorder playlists, and view playback history with saved positions and resume playback.
+- **Collaborative listening:** Create or join authenticated listening rooms with invite codes, participant and host indicators, shared queue add/remove/reorder, synchronized play/pause/seek/next/previous, drift correction, reconnection handling, and leave/close controls.
+- **Offline-first listening:** Cache catalog metadata and library state in Room. Download tracks to app-private storage with progress, constraints, cancellation, retry, removal, storage usage, and recovery after interruption or restart. Play valid local files offline, or stream when available.
+- **Deferred library sync:** Apply favorite and playback-history changes locally first, then sync through user-scoped WorkManager jobs when connected. The outbox retains actions until server confirmation, uses idempotent updates, survives account changes, and exposes pending work and recoverable authentication failures.
+- **Accounts and profiles:** Register and log in, refresh and revoke sessions, update profile details, and upload a profile picture. Session tokens are stored using Android encrypted preferences.
+- **Backend storage:** Store account and music metadata in PostgreSQL with Prisma, and audio/artwork in Supabase Storage.
+
+## Offline library
+
+Room stores cached song metadata, download state, per-user favorites and playback history, and pending sync actions. This keeps cached catalog and library data available without a network connection. Favorite/history changes are written locally with an outbox record; unique, network-constrained WorkManager jobs send actions for the active account and acknowledge them only after the server confirms them. Failed authentication leaves actions queued for the user to retry after signing in.
+
+The **Downloads & library** screen shows downloaded and failed tracks, download errors, pending sync state, and offline audio storage usage. Users can cancel or retry transfers, remove individual tracks, or clear all downloaded audio without deleting their favorites or history. Downloads use unique WorkManager jobs and app-private files. Incomplete files are cleaned up and queued for retry after interruption; completed download metadata survives app restarts. Playback uses a valid local file first, then streams when possible; playing an unavailable, non-downloaded track without a connection reports that network access is required.
 
 ## Screenshots
 
@@ -43,7 +47,7 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 - Kotlin, Jetpack Compose, Material 3
 - Android SDK 24+ (compile/target SDK 36) 
 - ExoPlayer, AndroidX MediaSession and MediaBrowser
-- Retrofit, OkHttp, Coroutines, ViewModels
+- Room, Retrofit, OkHttp, Coroutines, ViewModels
 - Socket.IO client, Hilt, Glide, AndroidX Security Crypto
 
 ### Backend
@@ -174,6 +178,8 @@ Run Android instrumentation tests on a connected device or emulator:
 ```powershell
 .\gradlew.bat connectedAndroidTest
 ```
+
+The offline-library instrumentation tests cover interrupted downloads and partial-file cleanup, download/failure persistence across a database reopen, expired refresh authentication, sign-out/account isolation, and stale sync acknowledgements.
 
 Run server tests from the `server` directory:
 

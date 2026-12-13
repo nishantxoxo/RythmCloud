@@ -37,14 +37,15 @@ import java.util.Locale
 @Composable
 fun HistoryScreen(
     mainViewModel: MainViewModel,
+    userId: String,
     onBack: () -> Unit,
     onResumeSong: (RecentPlay) -> Unit
 ) {
     val historyResource by mainViewModel.playbackHistory.observeAsState(initial = null)
     val syncError by mainViewModel.historySyncError.observeAsState(initial = null)
 
-    LaunchedEffect(Unit) {
-        mainViewModel.loadPlaybackHistory()
+    LaunchedEffect(userId) {
+        mainViewModel.loadPlaybackHistory(userId)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -62,7 +63,7 @@ fun HistoryScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = mainViewModel::loadPlaybackHistory) {
+            IconButton(onClick = { mainViewModel.loadPlaybackHistory(userId) }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh history")
             }
         }
@@ -99,7 +100,7 @@ fun HistoryScreen(
             historyResource?.status == Status.ERROR && historyResource?.data == null -> {
                 HistoryMessage(
                     text = historyResource?.message ?: "Unable to load listening history",
-                    onRetry = mainViewModel::loadPlaybackHistory
+                    onRetry = { mainViewModel.loadPlaybackHistory(userId) }
                 )
             }
 

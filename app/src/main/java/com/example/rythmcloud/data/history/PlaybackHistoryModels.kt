@@ -11,7 +11,8 @@ data class RecentPlay(
 data class SavePlaybackProgressRequest(
     val mediaId: String,
     val positionMs: Long,
-    val markPlayed: Boolean
+    val markPlayed: Boolean,
+    val lastPlayedAt: String? = null
 )
 
 data class SavePlaybackProgressResponse(

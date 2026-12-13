@@ -9,16 +9,23 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import com.example.rythmcloud.data.entities.Song
 import com.example.rythmcloud.data.history.RecentPlay
-import com.example.rythmcloud.data.history.SavePlaybackProgressRequest
+import com.example.rythmcloud.data.local.OfflineLibraryRepository
+import com.example.rythmcloud.data.local.OfflineTrack
+import com.example.rythmcloud.data.local.DownloadStatus
+import com.example.rythmcloud.data.local.PendingSyncActionEntity
+import com.example.rythmcloud.data.download.OfflineTrackDownloadManager
+import com.example.rythmcloud.data.download.DownloadStorageUsage
+import com.example.rythmcloud.data.sync.PendingSyncScheduler
 import com.example.rythmcloud.data.rooms.ListeningRoom
 import com.example.rythmcloud.data.rooms.RoomSocketManager
 import com.example.rythmcloud.data.remote.RetrofitInstance
-import com.example.rythmcloud.data.remote.FavoriteRequest
 import com.example.rythmcloud.other.Constants.MEDIA_ROOT_ID
 import com.example.rythmcloud.other.Resource
 import com.example.rythmcloud.player.MusicServiceConnection
+import com.example.rythmcloud.player.toSong
 import com.example.rythmcloud.player.isPlayEnabled
 import com.example.rythmcloud.player.isPlaying
 import com.example.rythmcloud.player.isPrepared
@@ -28,6 +35,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -37,7 +45,10 @@ import kotlinx.coroutines.sync.withLock
 @HiltViewModel
 class MainViewModel @Inject constructor(
     private val musicServiceConnection: MusicServiceConnection,
-    private val roomSocketManager: RoomSocketManager
+    private val roomSocketManager: RoomSocketManager,
+    private val offlineLibraryRepository: OfflineLibraryRepository,
+    private val offlineTrackDownloadManager: OfflineTrackDownloadManager,
+    private val pendingSyncScheduler: PendingSyncScheduler
 ) : ViewModel(){
     private val  _mediaItems = MutableLiveData<Resource<List<Song>>>()
     val mediaItems : LiveData<Resource<List<Song>>> = _mediaItems
@@ -51,12 +62,24 @@ class MainViewModel @Inject constructor(
     val pendingFavoriteIds: LiveData<Set<String>> = _pendingFavoriteIds
     private val _favoriteActionError = MutableLiveData<String?>()
     val favoriteActionError: LiveData<String?> = _favoriteActionError
+    private val _offlineTracks = MutableLiveData<Map<String, OfflineTrack>>(emptyMap())
+    val offlineTracks: LiveData<Map<String, OfflineTrack>> = _offlineTracks
+    private val _downloadActionError = MutableLiveData<String?>()
+    val downloadActionError: LiveData<String?> = _downloadActionError
+    private val _downloadStorageUsage = MutableLiveData<DownloadStorageUsage?>()
+    val downloadStorageUsage: LiveData<DownloadStorageUsage?> = _downloadStorageUsage
+    private val _pendingSyncActions = MutableLiveData<List<PendingSyncActionEntity>>(emptyList())
+    val pendingSyncActions: LiveData<List<PendingSyncActionEntity>> = _pendingSyncActions
+    private val _librarySyncActionError = MutableLiveData<String?>()
+    val librarySyncActionError: LiveData<String?> = _librarySyncActionError
     private val _playbackHistory = MutableLiveData<Resource<List<RecentPlay>>>()
     val playbackHistory: LiveData<Resource<List<RecentPlay>>> = _playbackHistory
     private val _historySyncError = MutableLiveData<String?>()
     val historySyncError: LiveData<String?> = _historySyncError
     private var searchJob: Job? = null
     private var favoritesJob: Job? = null
+    private var pendingSyncObservationJob: Job? = null
+    private var storageRefreshJob: Job? = null
     private var historyLoadJob: Job? = null
     private var historyProgressJob: Job? = null
     private var activeHistoryUserId: String? = null
@@ -112,6 +135,26 @@ class MainViewModel @Inject constructor(
 
     init {
         _mediaItems.postValue(Resource.loading(null))
+        viewModelScope.launch {
+            offlineLibraryRepository.observeOfflineTracks().collect { tracks ->
+                _offlineTracks.value = tracks.associateBy { it.song.mediaId }
+                storageRefreshJob?.cancel()
+                storageRefreshJob = viewModelScope.launch {
+                    delay(STORAGE_REFRESH_DEBOUNCE_MS)
+                    loadDownloadStorageUsage()
+                }
+            }
+        }
+        viewModelScope.launch {
+            try {
+                offlineTrackDownloadManager.reconcile()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value =
+                    error.message ?: "Failed to restore track downloads"
+            }
+        }
         musicServiceConnection.curPlayingSong.observeForever(metadataObserver)
         musicServiceConnection.playbackState.observeForever(playbackStateObserver)
 
@@ -342,13 +385,26 @@ class MainViewModel @Inject constructor(
     }
 
     fun startPlaybackHistoryTracking(userId: String) {
-        if (activeHistoryUserId == userId) return
+        if (activeHistoryUserId == userId) {
+            schedulePendingSync(userId)
+            return
+        }
 
         val switchingAccounts = previousHistoryUserId != null &&
             previousHistoryUserId != userId
         activeHistoryUserId = userId
         ignoreCurrentTrackForHistory = switchingAccounts
         _historySyncError.value = null
+        pendingSyncObservationJob?.cancel()
+        _pendingSyncActions.value = emptyList()
+        pendingSyncObservationJob = viewModelScope.launch {
+            offlineLibraryRepository.observePendingSyncActions(userId).collect { actions ->
+                if (activeHistoryUserId == userId) {
+                    _pendingSyncActions.value = actions
+                }
+            }
+        }
+        schedulePendingSync(userId)
 
         val mediaId = currentHistoryMediaId
         if (!switchingAccounts && mediaId != null && playbackState.value?.isPlaying == true) {
@@ -375,12 +431,30 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    private fun schedulePendingSync(userId: String) {
+        viewModelScope.launch {
+            try {
+                pendingSyncScheduler.enqueue(userId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (activeHistoryUserId == userId) {
+                    _historySyncError.value =
+                        error.message ?: "Failed to schedule offline library sync"
+                }
+            }
+        }
+    }
+
     fun stopPlaybackHistoryTracking(userId: String) {
         if (activeHistoryUserId != userId) return
 
         activeHistoryUserId = null
         previousHistoryUserId = userId
         ignoreCurrentTrackForHistory = false
+        pendingSyncObservationJob?.cancel()
+        pendingSyncObservationJob = null
+        _pendingSyncActions.value = emptyList()
         pendingResume = null
         resumeBufferingObserved = false
         historyProgressJob?.cancel()
@@ -411,21 +485,30 @@ class MainViewModel @Inject constructor(
         musicServiceConnection.transportControls.playFromMediaId(song.mediaId, null)
     }
 
-    fun loadPlaybackHistory() {
+    fun loadPlaybackHistory(userId: String) {
         historyLoadJob?.cancel()
         _playbackHistory.value = Resource.loading(null)
         historyLoadJob = viewModelScope.launch {
+            var cachedHistory: List<RecentPlay> = emptyList()
             try {
+                cachedHistory = offlineLibraryRepository.getRecentPlays(userId)
+                _playbackHistory.value = Resource.success(cachedHistory)
+                val remoteHistory = RetrofitInstance.playbackHistoryApi.getHistory()
+                offlineLibraryRepository.mergeHistoryFromServer(userId, remoteHistory)
                 _playbackHistory.value = Resource.success(
-                    RetrofitInstance.playbackHistoryApi.getHistory()
+                    offlineLibraryRepository.getRecentPlays(userId)
                 )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _playbackHistory.value = Resource.error(
-                    error.message ?: "Failed to load listening history",
-                    null
-                )
+                _playbackHistory.value = if (cachedHistory.isEmpty()) {
+                    Resource.error(
+                        error.message ?: "Failed to load listening history",
+                        cachedHistory
+                    )
+                } else {
+                    Resource.success(cachedHistory)
+                }
             }
         }
     }
@@ -438,6 +521,14 @@ class MainViewModel @Inject constructor(
         return playbackState.value?.currentPlaybackPosition
             ?: musicServiceConnection.getCurrentPlaybackPosition()
     }
+
+    private fun findSong(mediaId: String): Song? =
+        _mediaItems.value?.data?.firstOrNull { it.mediaId == mediaId }
+            ?: curPlayingSong.value
+                ?.takeIf {
+                    it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) == mediaId
+                }
+                ?.toSong()
 
     private fun persistCurrentPlaybackPosition() {
         if (ignoreCurrentTrackForHistory) return
@@ -460,12 +551,22 @@ class MainViewModel @Inject constructor(
             try {
                 historyWriteMutex.withLock {
                     if (activeHistoryUserId != userId) return@withLock
-                    RetrofitInstance.playbackHistoryApi.saveProgress(
-                        SavePlaybackProgressRequest(
-                            mediaId = mediaId,
-                            positionMs = positionMs.coerceAtLeast(0L),
-                            markPlayed = markPlayed
+                    val song = findSong(mediaId)
+                    offlineLibraryRepository.savePlaybackProgress(
+                        userId = userId,
+                        mediaId = mediaId,
+                        song = song,
+                        positionMs = positionMs,
+                        markPlayed = markPlayed
+                    )
+                    if (song != null) {
+                        _playbackHistory.value = Resource.success(
+                            offlineLibraryRepository.getRecentPlays(userId)
                         )
+                    }
+                    pendingSyncScheduler.enqueue(userId)
+                    _playbackHistory.value = Resource.success(
+                        offlineLibraryRepository.getRecentPlays(userId)
                     )
                     _historySyncError.value = null
                 }
@@ -503,6 +604,7 @@ class MainViewModel @Inject constructor(
 
     companion object {
         private const val HISTORY_SAVE_INTERVAL_MS = 10_000L
+        private const val STORAGE_REFRESH_DEBOUNCE_MS = 700L
         private const val ROOM_POSITION_DRIFT_THRESHOLD_MS = 2_500L
         private const val ROOM_MAX_LATENCY_ADJUSTMENT_MS = 5_000L
     }
@@ -516,14 +618,28 @@ class MainViewModel @Inject constructor(
 
         searchJob = viewModelScope.launch {
             _searchResults.value = Resource.loading(null)
-            runCatching { RetrofitInstance.api.getAllSongs(query.trim()) }
-                .onSuccess { _searchResults.value = Resource.success(it) }
-                .onFailure {
+            try {
+                val songs = RetrofitInstance.api.getAllSongs(query.trim())
+                offlineLibraryRepository.cacheSongs(songs)
+                _searchResults.value = Resource.success(songs)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val normalizedQuery = query.trim()
+                val catalog = offlineLibraryRepository.getCachedSongs()
+                val cachedSongs = catalog.filter { song ->
+                    song.title.contains(normalizedQuery, ignoreCase = true) ||
+                        song.subtitle.contains(normalizedQuery, ignoreCase = true)
+                }
+                if (catalog.isEmpty()) {
                     _searchResults.value = Resource.error(
-                        it.message ?: "Failed to search songs",
+                        error.message ?: "Failed to search songs",
                         null
                     )
+                } else {
+                    _searchResults.value = Resource.success(cachedSongs)
                 }
+            }
         }
     }
 
@@ -532,27 +648,35 @@ class MainViewModel @Inject constructor(
         _searchResults.value = Resource.success(emptyList())
     }
 
-    fun loadFavorites() {
+    fun loadFavorites(userId: String) {
         favoritesJob?.cancel()
         _favoriteSongs.value = Resource.loading(null)
         _favoriteMediaIds.value = emptySet()
         favoritesJob = viewModelScope.launch {
+            var cachedSongs: List<Song> = emptyList()
             try {
-                val songs = RetrofitInstance.api.getFavorites()
-                _favoriteSongs.value = Resource.success(songs)
-                _favoriteMediaIds.value = songs.mapTo(mutableSetOf()) { it.mediaId }
+                cachedSongs = offlineLibraryRepository.getFavoriteSongs(userId)
+                setFavoriteState(cachedSongs)
+                val remoteSongs = RetrofitInstance.api.getFavorites()
+                offlineLibraryRepository.mergeFavoritesFromServer(userId, remoteSongs)
+                setFavoriteState(offlineLibraryRepository.getFavoriteSongs(userId))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _favoriteSongs.value = Resource.error(
-                    error.message ?: "Failed to load favorites",
-                    null
-                )
+                if (cachedSongs.isEmpty()) {
+                    _favoriteSongs.value = Resource.error(
+                        error.message ?: "Failed to load favorites",
+                        cachedSongs
+                    )
+                    _favoriteMediaIds.value = emptySet()
+                } else {
+                    setFavoriteState(cachedSongs)
+                }
             }
         }
     }
 
-    fun toggleFavorite(song: Song) {
+    fun toggleFavorite(song: Song, userId: String) {
         val mediaId = song.mediaId
         if (mediaId in _pendingFavoriteIds.value.orEmpty()) return
 
@@ -561,37 +685,151 @@ class MainViewModel @Inject constructor(
         _favoriteActionError.value = null
 
         viewModelScope.launch {
+            var savedLocally = false
             try {
-                if (wasFavorite) {
-                    RetrofitInstance.api.removeFavorite(FavoriteRequest(mediaId))
-                } else {
-                    RetrofitInstance.api.addFavorite(FavoriteRequest(mediaId))
-                }
-                val updatedIds = _favoriteMediaIds.value.orEmpty().toMutableSet()
-                val currentFavorites = _favoriteSongs.value?.data.orEmpty().toMutableList()
-                if (wasFavorite) {
-                    updatedIds.remove(mediaId)
-                    currentFavorites.removeAll { it.mediaId == mediaId }
-                } else {
-                    updatedIds.add(mediaId)
-                    if (currentFavorites.none { it.mediaId == mediaId }) {
-                        currentFavorites.add(0, song)
-                    }
-                }
-                _favoriteMediaIds.value = updatedIds
-                _favoriteSongs.value = Resource.success(currentFavorites)
+                offlineLibraryRepository.setFavorite(
+                    userId = userId,
+                    song = song,
+                    isFavorite = !wasFavorite
+                )
+                savedLocally = true
+                setFavoriteState(offlineLibraryRepository.getFavoriteSongs(userId))
+                pendingSyncScheduler.enqueue(userId)
+                _favoriteActionError.value = null
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _favoriteActionError.value = error.message ?: "Failed to update favorite"
+                _favoriteActionError.value = if (savedLocally) {
+                    "Saved on this device; cloud sync will retry."
+                } else {
+                    error.message ?: "Failed to update favorite"
+                }
             } finally {
                 _pendingFavoriteIds.value = _pendingFavoriteIds.value.orEmpty() - mediaId
             }
         }
     }
 
+    private fun setFavoriteState(songs: List<Song>) {
+        _favoriteSongs.value = Resource.success(songs)
+        _favoriteMediaIds.value = songs.mapTo(mutableSetOf()) { it.mediaId }
+    }
+
     fun clearFavoriteActionError() {
         _favoriteActionError.value = null
+    }
+
+    fun downloadTrack(song: Song) {
+        _downloadActionError.value = null
+        viewModelScope.launch {
+            try {
+                offlineLibraryRepository.cacheSongs(listOf(song))
+                val track = offlineLibraryRepository.getOfflineTrack(song.mediaId)
+                if (track?.downloadStatus == DownloadStatus.FAILED) {
+                    offlineTrackDownloadManager.retry(song.mediaId)
+                } else {
+                    offlineTrackDownloadManager.enqueue(song.mediaId)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value = error.message ?: "Failed to start download"
+            }
+        }
+    }
+
+    fun cancelTrackDownload(mediaId: String) {
+        _downloadActionError.value = null
+        viewModelScope.launch {
+            try {
+                offlineTrackDownloadManager.cancel(mediaId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value = error.message ?: "Failed to cancel download"
+            }
+        }
+    }
+
+    fun removeTrackDownload(mediaId: String) {
+        _downloadActionError.value = null
+        viewModelScope.launch {
+            try {
+                offlineTrackDownloadManager.remove(mediaId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value = error.message ?: "Failed to remove download"
+            }
+        }
+    }
+
+    fun clearDownloadActionError() {
+        _downloadActionError.value = null
+    }
+
+    fun retryDownloadTrack(mediaId: String) {
+        _downloadActionError.value = null
+        viewModelScope.launch {
+            try {
+                offlineTrackDownloadManager.retry(mediaId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value = error.message ?: "Failed to retry download"
+            }
+        }
+    }
+
+    fun clearAllDownloads() {
+        _downloadActionError.value = null
+        viewModelScope.launch {
+            try {
+                offlineTrackDownloadManager.clearAll()
+                refreshDownloadStorageUsage()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _downloadActionError.value = error.message ?: "Failed to clear downloads"
+            }
+        }
+    }
+
+    fun refreshDownloadStorageUsage() {
+        viewModelScope.launch {
+            loadDownloadStorageUsage()
+        }
+    }
+
+    private suspend fun loadDownloadStorageUsage() {
+        try {
+            _downloadStorageUsage.value = offlineTrackDownloadManager.storageUsage()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _downloadActionError.value =
+                error.message ?: "Unable to read offline storage usage"
+        }
+    }
+
+    fun observePendingSyncWork(userId: String) = pendingSyncScheduler.observe(userId)
+
+    fun retryPendingSync(userId: String) {
+        _librarySyncActionError.value = null
+        viewModelScope.launch {
+            try {
+                pendingSyncScheduler.enqueue(userId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _librarySyncActionError.value =
+                    error.message ?: "Unable to schedule library sync"
+            }
+        }
+    }
+
+    fun clearLibrarySyncActionError() {
+        _librarySyncActionError.value = null
     }
 
 
