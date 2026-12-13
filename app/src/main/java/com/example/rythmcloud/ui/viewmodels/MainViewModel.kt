@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.rythmcloud.data.entities.Song
 import com.example.rythmcloud.data.history.RecentPlay
 import com.example.rythmcloud.data.history.SavePlaybackProgressRequest
+import com.example.rythmcloud.data.rooms.ListeningRoom
+import com.example.rythmcloud.data.rooms.RoomSocketManager
 import com.example.rythmcloud.data.remote.RetrofitInstance
 import com.example.rythmcloud.data.remote.FavoriteRequest
 import com.example.rythmcloud.other.Constants.MEDIA_ROOT_ID
@@ -34,7 +36,8 @@ import kotlinx.coroutines.sync.withLock
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
-    private val musicServiceConnection: MusicServiceConnection
+    private val musicServiceConnection: MusicServiceConnection,
+    private val roomSocketManager: RoomSocketManager
 ) : ViewModel(){
     private val  _mediaItems = MutableLiveData<Resource<List<Song>>>()
     val mediaItems : LiveData<Resource<List<Song>>> = _mediaItems
@@ -64,6 +67,9 @@ class MainViewModel @Inject constructor(
     private var resumeBufferingObserved = false
     private var wasPlaybackPlaying = false
     private val historyWriteMutex = Mutex()
+    private var loadedSharedQueueKey: String? = null
+    private var loadedRoomPlaybackKey: String? = null
+    private var lastRoomSyncGeneration = 0L
 
     private val metadataObserver = Observer<MediaMetadataCompat?> { metadata ->
         val mediaId = metadata?.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID)
@@ -82,6 +88,7 @@ class MainViewModel @Inject constructor(
             }
         }
         applyPendingResume()
+        reconcileRoomTrack(mediaId)
     }
 
     private val playbackStateObserver = Observer<PlaybackStateCompat?> { state ->
@@ -94,6 +101,7 @@ class MainViewModel @Inject constructor(
         }
         wasPlaybackPlaying = isPlayingNow
         applyPendingResume()
+        reconcileRoomPlayback(state)
     }
 
 
@@ -132,19 +140,171 @@ class MainViewModel @Inject constructor(
 
 
     fun skipToNextSong() {
-        musicServiceConnection.transportControls.skipToNext()
+        if (roomSocketManager.state.value.room != null) {
+            sendRoomPlaybackCommand("next")
+        } else {
+            musicServiceConnection.transportControls.skipToNext()
+        }
     }
     fun skipToPrevSong() {
-        musicServiceConnection.transportControls.skipToPrevious()
+        if (roomSocketManager.state.value.room != null) {
+            sendRoomPlaybackCommand("previous")
+        } else {
+            musicServiceConnection.transportControls.skipToPrevious()
+        }
     }
     fun seekTo(pos: Long) {
-        musicServiceConnection.transportControls.seekTo(pos)
+        if (roomSocketManager.state.value.room != null) {
+            sendRoomPlaybackCommand("seek", positionMs = pos.coerceAtLeast(0L))
+        } else {
+            musicServiceConnection.transportControls.seekTo(pos)
+        }
     }
 
+    fun syncSharedRoom(room: ListeningRoom, syncGeneration: Long) {
+        val queueKey = "${room.id}:${room.queue.joinToString(",")}"
+        val playback = room.playback
+        val playbackKey = listOf(
+            playback.mediaId,
+            playback.isPlaying,
+            playback.positionMs,
+            playback.updatedAtMs
+        ).joinToString(":")
+
+        if (loadedSharedQueueKey != queueKey) {
+            loadedSharedQueueKey = queueKey
+            loadedRoomPlaybackKey = playbackKey
+            musicServiceConnection.loadSharedQueue(room.queue, playback)
+        } else if (loadedRoomPlaybackKey != playbackKey) {
+            loadedRoomPlaybackKey = playbackKey
+            musicServiceConnection.syncSharedPlayback(playback)
+        }
+
+        if (syncGeneration > lastRoomSyncGeneration) {
+            lastRoomSyncGeneration = syncGeneration
+            val localMediaId = curPlayingSong.value?.getString(
+                MediaMetadataCompat.METADATA_KEY_MEDIA_ID
+            )
+            if (
+                room.isCurrentUserHost &&
+                localMediaId != null &&
+                localMediaId in room.queue
+            ) {
+                val isPlaying = playbackState.value?.isPlaying == true
+                sendRoomPlaybackCommand(
+                    action = if (isPlaying) "play" else "pause",
+                    mediaId = localMediaId,
+                    positionMs = currentPlaybackPosition()
+                )
+            } else {
+                musicServiceConnection.syncSharedPlayback(playback)
+            }
+        }
+    }
+
+    fun restoreCatalogQueue() {
+        if (loadedSharedQueueKey == null) return
+        loadedSharedQueueKey = null
+        loadedRoomPlaybackKey = null
+        musicServiceConnection.restoreCatalogQueue()
+    }
+
+    fun publishRoomPlaybackPosition() {
+        val position = currentPlaybackPosition()
+        viewModelScope.launch {
+            roomSocketManager.publishPlaybackPosition(position)
+        }
+    }
+
+    private fun sendRoomPlaybackCommand(
+        action: String,
+        mediaId: String? = null,
+        positionMs: Long? = null
+    ) {
+        viewModelScope.launch {
+            roomSocketManager.sendPlaybackCommand(action, mediaId, positionMs)
+        }
+    }
+
+    private fun reconcileRoomTrack(mediaId: String?) {
+        val room = roomSocketManager.state.value.room ?: return
+        if (mediaId == null || mediaId == room.playback.mediaId) return
+
+        if (room.isCurrentUserHost && mediaId in room.queue) {
+            sendRoomPlaybackCommand(
+                action = "play",
+                mediaId = mediaId,
+                positionMs = currentPlaybackPosition()
+            )
+        } else if (!room.isCurrentUserHost) {
+            musicServiceConnection.syncSharedPlayback(room.playback)
+        }
+    }
+
+    private fun reconcileRoomPlayback(state: PlaybackStateCompat?) {
+        val room = roomSocketManager.state.value.room ?: return
+        if (
+            state?.state != PlaybackStateCompat.STATE_PLAYING &&
+            state?.state != PlaybackStateCompat.STATE_PAUSED
+        ) return
+
+        val localIsPlaying = state.state == PlaybackStateCompat.STATE_PLAYING
+        if (localIsPlaying != room.playback.isPlaying) {
+            if (room.isCurrentUserHost) {
+                sendRoomPlaybackCommand(
+                    action = if (localIsPlaying) "play" else "pause",
+                    mediaId = room.playback.mediaId,
+                    positionMs = currentPlaybackPosition()
+                )
+            } else {
+                musicServiceConnection.syncSharedPlayback(room.playback)
+            }
+            return
+        }
+
+        val localMediaId = curPlayingSong.value?.getString(
+            MediaMetadataCompat.METADATA_KEY_MEDIA_ID
+        )
+        if (
+            !localIsPlaying ||
+            room.playback.mediaId == null ||
+            localMediaId != room.playback.mediaId
+        ) return
+        val elapsedMs = (System.currentTimeMillis() - room.playback.updatedAtMs)
+            .coerceIn(0L, ROOM_MAX_LATENCY_ADJUSTMENT_MS)
+        val expectedPosition = room.playback.positionMs + elapsedMs
+        if (
+            kotlin.math.abs(currentPlaybackPosition() - expectedPosition) >
+            ROOM_POSITION_DRIFT_THRESHOLD_MS
+        ) {
+            if (room.isCurrentUserHost) {
+                sendRoomPlaybackCommand(
+                    "seek",
+                    positionMs = currentPlaybackPosition()
+                )
+            } else {
+                musicServiceConnection.syncSharedPlayback(room.playback)
+            }
+        }
+    }
 
     fun playOrToggleSong(mediaItem : Song, toggle: Boolean = false) {
         pendingResume = null
         resumeBufferingObserved = false
+        val room = roomSocketManager.state.value.room
+        if (room != null) {
+            val isCurrentSong = room.playback.mediaId == mediaItem.mediaId
+            val position = if (isCurrentSong) currentPlaybackPosition() else 0L
+            if (toggle && isCurrentSong && room.playback.isPlaying) {
+                sendRoomPlaybackCommand("pause", positionMs = position)
+            } else {
+                viewModelScope.launch {
+                    roomSocketManager.playSongInRoom(mediaItem.mediaId, position)
+                }
+            }
+            return
+        }
+
         val currentMediaId = curPlayingSong.value?.getString(
             MediaMetadataCompat.METADATA_KEY_MEDIA_ID
         )
@@ -229,6 +389,14 @@ class MainViewModel @Inject constructor(
 
     fun resumeSong(song: Song, positionMs: Long) {
         val resumePosition = positionMs.coerceAtLeast(0L)
+        if (roomSocketManager.state.value.room != null) {
+            pendingResume = null
+            resumeBufferingObserved = false
+            viewModelScope.launch {
+                roomSocketManager.playSongInRoom(song.mediaId, resumePosition)
+            }
+            return
+        }
         ignoreCurrentTrackForHistory = false
         pendingResume = song.mediaId to resumePosition
         resumeBufferingObserved = false
@@ -335,6 +503,8 @@ class MainViewModel @Inject constructor(
 
     companion object {
         private const val HISTORY_SAVE_INTERVAL_MS = 10_000L
+        private const val ROOM_POSITION_DRIFT_THRESHOLD_MS = 2_500L
+        private const val ROOM_MAX_LATENCY_ADJUSTMENT_MS = 5_000L
     }
 
     fun searchSongs(query: String) {

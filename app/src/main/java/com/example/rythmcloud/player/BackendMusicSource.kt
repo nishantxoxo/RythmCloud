@@ -48,9 +48,12 @@ class BackendMusicSource  @Inject constructor(
 
     }
 
-    fun asMediaSource(dataSourceFactory: DefaultDataSourceFactory): ConcatenatingMediaSource{
+    fun asMediaSource(
+        dataSourceFactory: DefaultDataSourceFactory,
+        mediaItems: List<MediaMetadataCompat> = songs
+    ): ConcatenatingMediaSource {
         val concatenatingMediaSource = ConcatenatingMediaSource()
-        songs.forEach { song ->
+        mediaItems.forEach { song ->
             val mediaUri = song.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_URI) ?: return@forEach
             val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(MediaItem.fromUri(mediaUri))

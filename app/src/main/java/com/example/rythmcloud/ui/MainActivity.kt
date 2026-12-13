@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.livedata.observeAsState
@@ -32,14 +33,17 @@ import com.example.rythmcloud.ui.screens.HistoryScreen
 import com.example.rythmcloud.ui.screens.LoginScreen
 import com.example.rythmcloud.ui.screens.PlaylistsScreen
 import com.example.rythmcloud.ui.screens.RegisterScreen
+import com.example.rythmcloud.ui.screens.RoomsScreen
 import com.example.rythmcloud.ui.screens.SettingsScreen
 import com.example.rythmcloud.ui.screens.SongScreen
 import com.example.rythmcloud.ui.viewmodels.AuthState
 import com.example.rythmcloud.ui.viewmodels.AuthViewModel
 import com.example.rythmcloud.ui.viewmodels.MainViewModel
 import com.example.rythmcloud.ui.viewmodels.PlaylistViewModel
+import com.example.rythmcloud.ui.viewmodels.RoomViewModel
 import com.example.rythmcloud.ui.viewmodels.SongViewModel
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.delay
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -138,6 +142,37 @@ fun MusicNavHost(
     onDisplayNameChanged: (String?) -> Unit,
 ) {
     val playlistViewModel: PlaylistViewModel = hiltViewModel()
+    val roomViewModel: RoomViewModel = hiltViewModel()
+    val roomUiState by roomViewModel.state.collectAsState()
+    DisposableEffect(user.id) {
+        onDispose { roomViewModel.disconnect() }
+    }
+    LaunchedEffect(
+        roomUiState.room?.id,
+        roomUiState.room?.queue,
+        roomUiState.room?.playback,
+        roomUiState.syncGeneration
+    ) {
+        val room = roomUiState.room
+        if (room == null) {
+            mainViewModel.restoreCatalogQueue()
+        } else {
+            mainViewModel.syncSharedRoom(room, roomUiState.syncGeneration)
+        }
+    }
+    LaunchedEffect(
+        roomUiState.room?.id,
+        roomUiState.room?.isCurrentUserHost,
+        roomUiState.room?.playback?.isPlaying
+    ) {
+        val room = roomUiState.room
+        if (room?.isCurrentUserHost == true && room.playback.isPlaying) {
+            while (true) {
+                delay(2_000L)
+                mainViewModel.publishRoomPlaybackPosition()
+            }
+        }
+    }
     DisposableEffect(user.id) {
         mainViewModel.startPlaybackHistoryTracking(user.id)
         onDispose {
@@ -146,7 +181,8 @@ fun MusicNavHost(
     }
     val currentSong by mainViewModel.curPlayingSong.observeAsState()
     val playbackState by mainViewModel.playbackState.observeAsState()
-    val currentSongModel = currentSong?.toSong()
+    val hasEmptyRoomQueue = roomUiState.room?.queue?.isEmpty() == true
+    val currentSongModel = if (hasEmptyRoomQueue) null else currentSong?.toSong()
     val currentPosition by songViewModel.curPlayerPos.observeAsState(initial = 0L)
     val currentDuration by songViewModel.curSongDuration.observeAsState(initial = 0L)
     val isPlaying = playbackState?.isPlaying == true
@@ -165,7 +201,12 @@ fun MusicNavHost(
                     onPlayPause = { currentSongModel?.let { mainViewModel.playOrToggleSong(it, true) } },
                     onSkipPrevious = { mainViewModel.skipToPrevSong() },
                     onSkipNext = { mainViewModel.skipToNextSong() },
-                    onSeek = { mainViewModel.seekTo(it) }
+                    onSeek = { mainViewModel.seekTo(it) },
+                    emptyQueueMessage = if (hasEmptyRoomQueue) {
+                        "No songs in queue"
+                    } else {
+                        "No song selected"
+                    }
                 )
             }
         }
@@ -184,7 +225,16 @@ fun MusicNavHost(
                     },
                     onSettingsClick = { navController.navigate("settings") },
                     onPlaylistsClick = { navController.navigate("playlists") },
-                    onHistoryClick = { navController.navigate("history") }
+                    onHistoryClick = { navController.navigate("history") },
+                    onRoomsClick = { navController.navigate("rooms") }
+                )
+            }
+
+            composable("rooms") {
+                RoomsScreen(
+                    viewModel = roomViewModel,
+                    mainViewModel = mainViewModel,
+                    onBack = { navController.popBackStack() }
                 )
             }
 

@@ -10,7 +10,17 @@ import android.support.v4.media.session.MediaControllerCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import com.example.rythmcloud.data.rooms.RoomPlayback
 import com.example.rythmcloud.other.Constants.NETWORK_ERROR
+import com.example.rythmcloud.other.Constants.ACTION_LOAD_SHARED_QUEUE
+import com.example.rythmcloud.other.Constants.ACTION_RESTORE_CATALOG_QUEUE
+import com.example.rythmcloud.other.Constants.ACTION_SYNC_SHARED_PLAYBACK
+import com.example.rythmcloud.other.Constants.EXTRA_CURRENT_MEDIA_ID
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_IS_PLAYING
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_MEDIA_ID
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_POSITION_MS
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_UPDATED_AT
+import com.example.rythmcloud.other.Constants.EXTRA_QUEUE_MEDIA_IDS
 import com.example.rythmcloud.other.Event
 import com.example.rythmcloud.other.Resource
 
@@ -65,6 +75,43 @@ class MusicServiceConnection(
 
     fun unsubscribe(parentId: String, callback: MediaBrowserCompat.SubscriptionCallback){
         mediaBrowser.unsubscribe(parentId, callback)
+    }
+
+    fun loadSharedQueue(mediaIds: List<String>, playback: RoomPlayback) {
+        val extras = Bundle().apply {
+            putStringArrayList(EXTRA_QUEUE_MEDIA_IDS, ArrayList(mediaIds))
+            putString(EXTRA_CURRENT_MEDIA_ID, playback.mediaId)
+            putRoomPlayback(playback)
+        }
+        mediaBrowser.sendCustomAction(
+            ACTION_LOAD_SHARED_QUEUE,
+            extras,
+            object : MediaBrowserCompat.CustomActionCallback() {}
+        )
+    }
+
+    fun syncSharedPlayback(playback: RoomPlayback) {
+        val extras = Bundle().apply { putRoomPlayback(playback) }
+        mediaBrowser.sendCustomAction(
+            ACTION_SYNC_SHARED_PLAYBACK,
+            extras,
+            object : MediaBrowserCompat.CustomActionCallback() {}
+        )
+    }
+
+    fun restoreCatalogQueue() {
+        mediaBrowser.sendCustomAction(
+            ACTION_RESTORE_CATALOG_QUEUE,
+            Bundle(),
+            object : MediaBrowserCompat.CustomActionCallback() {}
+        )
+    }
+
+    private fun Bundle.putRoomPlayback(playback: RoomPlayback) {
+        putString(EXTRA_PLAYBACK_MEDIA_ID, playback.mediaId)
+        putBoolean(EXTRA_PLAYBACK_IS_PLAYING, playback.isPlaying)
+        putLong(EXTRA_PLAYBACK_POSITION_MS, playback.positionMs)
+        putLong(EXTRA_PLAYBACK_UPDATED_AT, playback.updatedAtMs)
     }
 
     private inner class MediaBrowserConnectionCallback (

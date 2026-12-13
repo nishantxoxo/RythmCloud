@@ -14,7 +14,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 
 object RetrofitInstance {
 
-    private const val BASE_URL = "http://10.126.36.231:5000/"
+    private const val BASE_URL = "http://10.126.31.113:5000/"
     private lateinit var tokenStore: TokenStore
     private lateinit var retrofit: Retrofit
     private lateinit var refreshApi: AuthApi
@@ -105,6 +105,8 @@ object RetrofitInstance {
     fun createTokenStore(context: Context): TokenStore {
         return TokenStore(context.applicationContext)
     }
+
+    fun socketServerUrl(): String = BASE_URL.trimEnd('/')
 
     private fun responseCount(response: Response): Int {
         var count = 1

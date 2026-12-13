@@ -8,6 +8,8 @@ import com.example.rythmcloud.R
 import com.example.rythmcloud.adapters.SwipeSongAdapter
 import com.example.rythmcloud.data.auth.AuthRepository
 import com.example.rythmcloud.data.auth.TokenStore
+import com.example.rythmcloud.data.rooms.RoomSocketManager
+import com.example.rythmcloud.data.remote.RetrofitInstance
 import com.example.rythmcloud.player.MusicServiceConnection
 import dagger.Module
 import dagger.Provides
@@ -32,6 +34,10 @@ object AppModule {
         tokenStore: TokenStore,
         @ApplicationContext context: Context
     ) = AuthRepository(tokenStore, context)
+
+    @Singleton
+    @Provides
+    fun provideRoomSocketManager() = RoomSocketManager(RetrofitInstance.socketServerUrl())
 
     @Singleton
     @Provides

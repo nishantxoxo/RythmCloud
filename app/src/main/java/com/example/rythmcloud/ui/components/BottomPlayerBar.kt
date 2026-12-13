@@ -21,11 +21,18 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.bumptech.glide.Glide
+import com.example.rythmcloud.R
 import com.example.rythmcloud.data.entities.Song
 import java.util.Locale
 
@@ -39,7 +46,19 @@ fun BottomPlayerBar(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    emptyQueueMessage: String = "No song selected",
 ) {
+    val songTitle = song?.title
+        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+    val hasSong = songTitle != null
+    val placeholderBackground = MaterialTheme.colorScheme.primary.toArgb()
+
+    var isSeeking by remember { mutableStateOf(false) }
+    var sliderPosition by remember { mutableFloatStateOf(currentPosition.toFloat()) }
+    if (!isSeeking) {
+        sliderPosition = currentPosition.toFloat()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -60,10 +79,15 @@ fun BottomPlayerBar(
                     }
                 },
                 update = { imageView ->
-                    if (song != null) {
+                    if (song != null && hasSong) {
+                        imageView.background = null
                         Glide.with(imageView.context)
                             .load(song.imageUri)
                             .into(imageView)
+                    } else {
+                        Glide.with(imageView.context).clear(imageView)
+                        imageView.setBackgroundColor(placeholderBackground)
+                        imageView.setImageResource(R.drawable.ic_music)
                     }
                 }
             )
@@ -72,12 +96,14 @@ fun BottomPlayerBar(
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = song?.title ?: "No song selected",
+                    text = songTitle ?: emptyQueueMessage,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    text = song?.subtitle ?: "",
+                    text = song?.subtitle
+                        ?.takeUnless { it.equals("null", ignoreCase = true) }
+                        .orEmpty(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -87,11 +113,11 @@ fun BottomPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                IconButton(onClick = onSkipPrevious) {
+                IconButton(onClick = onSkipPrevious, enabled = hasSong) {
                     Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = MaterialTheme.colorScheme.primary)
                 }
 
-                IconButton(onClick = onPlayPause) {
+                IconButton(onClick = onPlayPause, enabled = hasSong) {
                     Icon(
                         if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
@@ -99,16 +125,24 @@ fun BottomPlayerBar(
                     )
                 }
 
-                IconButton(onClick = onSkipNext) {
+                IconButton(onClick = onSkipNext, enabled = hasSong) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
 
         Slider(
-            value = currentPosition.toFloat().coerceIn(0f, totalDuration.toFloat().coerceAtLeast(1f)),
-            onValueChange = { value -> onSeek(value.toLong()) },
+            value = sliderPosition.coerceIn(0f, totalDuration.toFloat().coerceAtLeast(1f)),
+            onValueChange = { value ->
+                isSeeking = true
+                sliderPosition = value
+            },
+            onValueChangeFinished = {
+                isSeeking = false
+                onSeek(sliderPosition.toLong())
+            },
             valueRange = 0f..totalDuration.toFloat().coerceAtLeast(1f),
+            enabled = hasSong,
             modifier = Modifier.fillMaxWidth(),
             colors = SliderDefaults.colors(activeTickColor = MaterialTheme.colorScheme.secondary,
                 activeTrackColor = MaterialTheme.colorScheme.secondary,

@@ -21,6 +21,9 @@ class TokenStore(context: Context) {
     val refreshToken: String?
         get() = preferences.getString(KEY_REFRESH_TOKEN, null)
 
+    val userId: String?
+        get() = preferences.getString(KEY_USER_ID, null)
+
     fun saveSession(response: AuthResponse) {
         preferences.edit()
             .putString(KEY_ACCESS_TOKEN, response.accessToken)

@@ -10,6 +10,7 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 - Like songs and browse a personal favorites list.
 - Create and manage personal playlists, including song ordering.
 - View recently played songs and resume playback from saved positions.
+- Create or join authenticated listening rooms and see room members.
 - Register, log in, refresh sessions, update a display name, and log out.
 - Store audio and artwork in Supabase Storage.
 - Store song and account metadata in PostgreSQL using Prisma.
@@ -43,14 +44,14 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
 - Android SDK 24+ (compile/target SDK 36) 
 - ExoPlayer, AndroidX MediaSession and MediaBrowser
 - Retrofit, OkHttp, Coroutines, ViewModels
-- Hilt, Glide, AndroidX Security Crypto
+- Socket.IO client, Hilt, Glide, AndroidX Security Crypto
 
 ### Backend
 
 - Node.js, Express 5
 - PostgreSQL, Prisma 7
 - Supabase Storage
-- Multer, bcrypt, JWT, dotenv
+- Socket.IO, Multer, bcrypt, JWT, dotenv
 
 ## Requirements
 
@@ -85,6 +86,7 @@ RythmCloud is an Android music streaming app backed by a Node.js/Express API. It
    ```
 
    The API listens on port `5000`. Prisma migrations are in `server/prisma/migrations`.
+   The same HTTP server hosts Socket.IO for listening rooms. Room membership, the shared queue, and playback state are currently in memory: rooms close when the host leaves intentionally, the host stays disconnected beyond the 30-second reconnect grace period, or the server restarts.
 
 ## Run the Android app
 
@@ -131,6 +133,30 @@ The backend exposes 25 endpoints:
 
 Protected profile requests, profile-picture uploads, favorites, playlists, and playback-history endpoints use `Authorization: Bearer <access-token>`. Playlist operations enforce ownership and song ordering is stored per playlist. Playback history is private to each user and stores the last playback position for each song. Audio uploads are limited to 50 MB and image uploads to 10 MB. The general song create/delete and media upload routes currently do not have authentication or role checks; restrict these routes before exposing the API publicly.
 
+### Listening-room Socket.IO events
+
+Socket connections authenticate with the access token in the Socket.IO `auth` payload:
+
+```json
+{ "token": "<access-token>" }
+```
+
+The app and server currently support:
+
+| Client event | Payload | Result |
+| --- | --- | --- |
+| `room:create` | `{}` | Creates a room; acknowledgement returns the room and invite code |
+| `room:join` | `{ "code": "8-character-code" }` | Joins an existing room |
+| `room:leave` | `{}` | Leaves the current room |
+| `room:close` | `{ "roomId": "...", "expectedRevision": 3 }` | Host-only room closure |
+| `queue:add` | `{ "mediaId": "...", "expectedRevision": 3 }` | Host adds a catalog song to the shared queue |
+| `queue:remove` | `{ "mediaId": "...", "expectedRevision": 3 }` | Host removes a song from the shared queue |
+| `queue:reorder` | `{ "mediaIds": ["..."], "expectedRevision": 3 }` | Host reorders every song in the shared queue |
+| `playback:command` | `{ "action": "play|pause|seek|next|previous", "expectedRevision": 3, ... }` | Host controls shared playback; `seek` also requires `positionMs`, and `play` may include a queued `mediaId` |
+| `playback:position` | `{ "positionMs": 12345, "expectedRevision": 3 }` | Host reports playback progress while playing so joining listeners and active clients can resynchronize |
+
+Members receive `room:state` updates with the shared queue, authoritative playback state (`mediaId`, `isPlaying`, `positionMs`, and `updatedAt`), and a monotonically increasing `revision`. Host close, queue, and playback commands must include the latest `expectedRevision`; stale commands are rejected with the current room snapshot so clients can refresh. Queue and playback controls are host-only. Queue updates are limited to 200 unique, valid catalog songs. Per-user Socket.IO limits include 5 room creations, 12 joins, 30 queue operations, and 60 playback commands per minute, plus 2 playback position updates per second. Android clients apply play, pause, seek, next, and previous updates to ExoPlayer and restore the catalog queue after leaving. The host broadcasts a playback position every two seconds while playing; clients estimate transit time and correct drift when updates arrive. Socket.IO reconnects automatically, rejoins the room by invite code, and forces a playback resync. A disconnected member is retained for 30 seconds; host disconnect expiry closes the room. Rooms and invite codes are removed when the host leaves or expires, and room state remains in memory.
+
 ## Data model
 
 Song records contain `id`, `mediaId`, `title`, `subtitle`, `songUrl`, `imageUrl`, `createdAt`, and `updatedAt`. Users have a many-to-many relationship with songs through the `Favorite` table; the user/song pair is unique, and favorites are deleted when their user or song is deleted. Users own playlists, and playlist songs store a position for ordering. `PlaybackHistory` stores one user's last position and last-played time per song. User records contain an email, password hash, optional display name and avatar URL, and role. Refresh tokens are stored as hashes and associated with users.
@@ -149,4 +175,8 @@ Run Android instrumentation tests on a connected device or emulator:
 .\gradlew.bat connectedAndroidTest
 ```
 
-The server does not currently have an automated test suite configured.
+Run server tests from the `server` directory:
+
+```powershell
+npm test
+```

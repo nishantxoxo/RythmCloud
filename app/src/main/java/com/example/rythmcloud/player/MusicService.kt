@@ -10,6 +10,16 @@ import android.support.v4.media.session.MediaSessionCompat
 import androidx.media.MediaBrowserServiceCompat
 import com.example.rythmcloud.other.Constants.MEDIA_ROOT_ID
 import com.example.rythmcloud.other.Constants.NETWORK_ERROR
+import com.example.rythmcloud.other.Constants.ACTION_LOAD_SHARED_QUEUE
+import com.example.rythmcloud.other.Constants.ACTION_RESTORE_CATALOG_QUEUE
+import com.example.rythmcloud.other.Constants.ACTION_SYNC_SHARED_PLAYBACK
+import com.example.rythmcloud.other.Constants.EXTRA_CURRENT_MEDIA_ID
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_IS_PLAYING
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_MEDIA_ID
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_POSITION_MS
+import com.example.rythmcloud.other.Constants.EXTRA_PLAYBACK_UPDATED_AT
+import com.example.rythmcloud.other.Constants.EXTRA_QUEUE_ERROR
+import com.example.rythmcloud.other.Constants.EXTRA_QUEUE_MEDIA_IDS
 import com.example.rythmcloud.player.callbacks.MusicPlaybackPreparer
 import com.example.rythmcloud.player.callbacks.MusicPlayerEventListener
 import com.example.rythmcloud.player.callbacks.MusicPlayerNotificationListener
@@ -56,6 +66,7 @@ class MusicService : MediaBrowserServiceCompat() {
 
 
     private var curPlayingSong: MediaMetadataCompat? = null
+    private var activeQueue = emptyList<MediaMetadataCompat>()
     private var isPlayerInitialized = false
 
     private lateinit var MusicPlayerEventListener: MusicPlayerEventListener
@@ -95,9 +106,17 @@ class MusicService : MediaBrowserServiceCompat() {
 
         val musicPlaybackPreparer = MusicPlaybackPreparer(backendMusicSource){
             servicescope.launch {
+                val requestedMediaId = it?.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID)
+                val playerQueue = if (
+                    activeQueue.isNotEmpty() &&
+                    activeQueue.any { song ->
+                        song.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) == requestedMediaId
+                    }
+                ) activeQueue else backendMusicSource.songs
+                activeQueue = playerQueue
                 curPlayingSong = it
                 preparePlayer(
-                    backendMusicSource.songs,
+                    playerQueue,
                     it,
                     true
                 )
@@ -123,7 +142,9 @@ class MusicService : MediaBrowserServiceCompat() {
         ): MediaDescriptionCompat {
 //            TODO("Not yet implemented")
 
-            return backendMusicSource.songs[windowIndex].description
+            return activeQueue.getOrElse(windowIndex) {
+                backendMusicSource.songs[windowIndex]
+            }.description
 
 
         }
@@ -132,12 +153,174 @@ class MusicService : MediaBrowserServiceCompat() {
     private fun preparePlayer(
         songs: List<MediaMetadataCompat>,
         itemToPlay: MediaMetadataCompat?,
-        playNow: Boolean
+        playNow: Boolean,
+        positionMs: Long = 0L
     ) {
-        val curSongIndex = if(curPlayingSong == null) 0 else songs.indexOf(itemToPlay)
-        exoPlayer.prepare(backendMusicSource.asMediaSource(dataSourceFactory))
-        exoPlayer.seekTo(curSongIndex, 0L)
+        if (songs.isEmpty()) {
+            curPlayingSong = null
+            exoPlayer.clearMediaItems()
+            return
+        }
+        val requestedIndex = songs.indexOf(itemToPlay)
+        val curSongIndex = if (requestedIndex >= 0) requestedIndex else 0
+        curPlayingSong = songs[curSongIndex]
+        exoPlayer.setMediaSource(
+            backendMusicSource.asMediaSource(dataSourceFactory, songs)
+        )
+        exoPlayer.prepare()
+        exoPlayer.seekTo(curSongIndex, positionMs.coerceAtLeast(0L))
         exoPlayer.playWhenReady = playNow
+    }
+
+    fun updateCurrentSongFromPlayer() {
+        val currentIndex = exoPlayer.currentMediaItemIndex
+        curPlayingSong = activeQueue.getOrNull(currentIndex)
+            ?: backendMusicSource.songs.getOrNull(currentIndex)
+    }
+
+    override fun onCustomAction(
+        action: String,
+        extras: Bundle?,
+        result: Result<Bundle>
+    ) {
+        when (action) {
+            ACTION_LOAD_SHARED_QUEUE -> {
+                val mediaIds = extras?.getStringArrayList(EXTRA_QUEUE_MEDIA_IDS).orEmpty()
+                val playbackMediaId = extras?.getString(EXTRA_PLAYBACK_MEDIA_ID)
+                    ?: extras?.getString(EXTRA_CURRENT_MEDIA_ID)
+                val isPlaying = extras?.getBoolean(EXTRA_PLAYBACK_IS_PLAYING) == true
+                val positionMs = roomPlaybackPosition(
+                    extras?.getLong(EXTRA_PLAYBACK_POSITION_MS) ?: 0L,
+                    extras?.getLong(EXTRA_PLAYBACK_UPDATED_AT) ?: 0L,
+                    isPlaying
+                )
+                result.detach()
+                backendMusicSource.whenReady { initialized ->
+                    servicescope.launch {
+                        if (!initialized) {
+                            result.sendResult(
+                                Bundle().apply {
+                                    putString(EXTRA_QUEUE_ERROR, "Song catalog unavailable")
+                                }
+                            )
+                            return@launch
+                        }
+
+                        val songsById = backendMusicSource.songs.associateBy {
+                            it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID)
+                        }
+                        val queue = mediaIds.mapNotNull(songsById::get)
+                        if (queue.size != mediaIds.size) {
+                            result.sendResult(
+                                Bundle().apply {
+                                    putString(
+                                        EXTRA_QUEUE_ERROR,
+                                        "Shared queue contains unavailable songs"
+                                    )
+                                }
+                            )
+                            return@launch
+                        }
+
+                        val selectedSong = queue.firstOrNull {
+                            it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) ==
+                                playbackMediaId
+                        } ?: queue.firstOrNull()
+
+                        activeQueue = queue
+                        preparePlayer(queue, selectedSong, isPlaying, positionMs)
+                        isPlayerInitialized = true
+                        result.sendResult(Bundle())
+                    }
+                }
+            }
+
+            ACTION_SYNC_SHARED_PLAYBACK -> {
+                val mediaId = extras?.getString(EXTRA_PLAYBACK_MEDIA_ID)
+                val isPlaying = extras?.getBoolean(EXTRA_PLAYBACK_IS_PLAYING) == true
+                val positionMs = roomPlaybackPosition(
+                    extras?.getLong(EXTRA_PLAYBACK_POSITION_MS) ?: 0L,
+                    extras?.getLong(EXTRA_PLAYBACK_UPDATED_AT) ?: 0L,
+                    isPlaying
+                )
+                result.detach()
+                servicescope.launch {
+                    if (mediaId == null) {
+                        exoPlayer.pause()
+                        result.sendResult(Bundle())
+                        return@launch
+                    }
+
+                    val targetSong = activeQueue.firstOrNull {
+                        it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) == mediaId
+                    }
+                    if (targetSong == null) {
+                        result.sendResult(
+                            Bundle().apply {
+                                putString(EXTRA_QUEUE_ERROR, "Shared playback song is unavailable")
+                            }
+                        )
+                        return@launch
+                    }
+
+                    val currentMediaId = curPlayingSong?.getString(
+                        MediaMetadataCompat.METADATA_KEY_MEDIA_ID
+                    )
+                    if (currentMediaId != mediaId) {
+                        preparePlayer(activeQueue, targetSong, isPlaying, positionMs)
+                    } else {
+                        val localPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        if (kotlin.math.abs(localPosition - positionMs) > PLAYBACK_DRIFT_TOLERANCE_MS) {
+                            exoPlayer.seekTo(positionMs)
+                        }
+                        exoPlayer.playWhenReady = isPlaying
+                    }
+                    result.sendResult(Bundle())
+                }
+            }
+
+            ACTION_RESTORE_CATALOG_QUEUE -> {
+                result.detach()
+                backendMusicSource.whenReady { initialized ->
+                    servicescope.launch {
+                        if (!initialized) {
+                            result.sendResult(
+                                Bundle().apply {
+                                    putString(EXTRA_QUEUE_ERROR, "Song catalog unavailable")
+                                }
+                            )
+                            return@launch
+                        }
+
+                        val previousMediaId = curPlayingSong?.getString(
+                            MediaMetadataCompat.METADATA_KEY_MEDIA_ID
+                        )
+                        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = exoPlayer.playWhenReady
+                        activeQueue = backendMusicSource.songs
+                        val selectedSong = activeQueue.firstOrNull {
+                            it.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID) ==
+                                previousMediaId
+                        } ?: activeQueue.firstOrNull()
+                        preparePlayer(activeQueue, selectedSong, wasPlaying, position)
+                        result.sendResult(Bundle())
+                    }
+                }
+            }
+
+            else -> super.onCustomAction(action, extras, result)
+        }
+    }
+
+    private fun roomPlaybackPosition(
+        positionMs: Long,
+        updatedAtMs: Long,
+        isPlaying: Boolean
+    ): Long {
+        if (!isPlaying || updatedAtMs <= 0L) return positionMs.coerceAtLeast(0L)
+        val elapsedMs = (System.currentTimeMillis() - updatedAtMs)
+            .coerceIn(0L, MAX_PLAYBACK_LATENCY_ADJUSTMENT_MS)
+        return (positionMs + elapsedMs).coerceAtLeast(0L)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -146,7 +329,6 @@ class MusicService : MediaBrowserServiceCompat() {
         exoPlayer.stop()
 
     }
-
 
     override fun onDestroy() {
         super.onDestroy()
@@ -176,10 +358,12 @@ class MusicService : MediaBrowserServiceCompat() {
                         if(isIni){
                             result.sendResult(backendMusicSource.asMediaItems())
                             if(!isPlayerInitialized && backendMusicSource.songs.isNotEmpty()){
-                                preparePlayer(backendMusicSource.songs, backendMusicSource.songs[0], false)
+                                activeQueue = backendMusicSource.songs
+                                preparePlayer(activeQueue, activeQueue[0], false)
                                 isPlayerInitialized = true
                             }
                         }
+
                         else{
                             mediaSession.sendSessionEvent(NETWORK_ERROR, null)
                             result.sendResult(null)
@@ -194,3 +378,6 @@ class MusicService : MediaBrowserServiceCompat() {
         }
     }
 }
+
+private const val PLAYBACK_DRIFT_TOLERANCE_MS = 1_500L
+private const val MAX_PLAYBACK_LATENCY_ADJUSTMENT_MS = 5_000L

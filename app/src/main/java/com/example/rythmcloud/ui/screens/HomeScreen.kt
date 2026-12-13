@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -65,6 +66,7 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
     onPlaylistsClick: () -> Unit,
     onHistoryClick: () -> Unit,
+    onRoomsClick: () -> Unit,
 ) {
     val songsResource by mainViewModel.mediaItems.observeAsState(initial = null)
     val searchResource by mainViewModel.searchResults.observeAsState(initial = null)
@@ -123,6 +125,9 @@ fun HomeScreen(
         ) {
             Text("RythmCloud", style = MaterialTheme.typography.headlineSmall)
             Row {
+                IconButton(onClick = onRoomsClick) {
+                    Icon(Icons.Filled.Groups, contentDescription = "Listening room")
+                }
                 IconButton(onClick = onHistoryClick) {
                     Icon(Icons.Filled.History, contentDescription = "Recently played")
                 }
